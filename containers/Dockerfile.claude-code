@@ -1,0 +1,13 @@
+# Derived sandbox image for the Claude Code backend: adds the `claude` CLI
+# on top of the stock Strix sandbox image so it can run as the in-container
+# `pentester` user (non-root) instead of on the host as root. The base
+# image's `nodejs`/`npm` are already present. Built/tagged locally by
+# strix/backends/claude_code/backend.py; never pushed to a registry.
+ARG BASE_IMAGE=ghcr.io/usestrix/strix-sandbox:1.3.0
+FROM ${BASE_IMAGE}
+
+USER root
+RUN npm install -g @anthropic-ai/claude-code && \
+    mkdir -p /home/pentester/.claude && \
+    chown -R pentester:pentester /home/pentester/.claude
+USER pentester

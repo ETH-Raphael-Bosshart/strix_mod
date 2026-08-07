@@ -441,6 +441,29 @@ def main() -> None:
     check_docker_installed()
     pull_docker_image()
 
+    # The Claude Code backend is a fully separate path: it needs the sandbox
+    # (hence the Docker checks above) but none of the agent-graph machinery
+    # below — no LLM warm-up/STRIX_LLM, no ReportState/telemetry, no TUI.
+    # Claude's own CLI (interactive or --print) IS the interface.
+    if getattr(args, "backend", "agent-graph") == "claude-code":
+        if args.needs_setup:
+            _print_error_panel(
+                "TARGET REQUIRED",
+                "strix --backend claude-code requires -t/--target or --target-list "
+                "(the interactive setup TUI is agent-graph only).",
+            )
+            sys.exit(1)
+        try:
+            prepare_run(args)
+        except ValueError as e:
+            _print_error_panel("SCAN PREPARATION FAILED", str(e))
+            sys.exit(1)
+
+        from strix.backends.claude_code import run_claude_code_scan
+
+        exit_code = asyncio.run(run_claude_code_scan(args))
+        sys.exit(exit_code)
+
     # In setup mode the TUI collects the target, then runs prepare_run(),
     # warm-up, and telemetry itself once the user starts the scan.
     if not args.needs_setup:

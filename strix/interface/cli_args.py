@@ -238,6 +238,19 @@ Examples:
         ),
     )
 
+    parser.add_argument(
+        "--backend",
+        type=str,
+        choices=["agent-graph", "claude-code"],
+        default="agent-graph",
+        help=(
+            "Agent engine to run the scan with. 'agent-graph' (default) is Strix's normal "
+            "multi-agent LLM-API engine (needs STRIX_LLM). 'claude-code' launches the local "
+            "'claude' CLI as the pentesting agent instead, authenticated via its own login — "
+            "no LLM API key needed. See: strix --backend claude-code --help"
+        ),
+    )
+
     args = parser.parse_args()
     # Startup-resolved state lives alongside the parsed flags. The full schema
     # is established here so downstream code reads attributes directly.
@@ -280,6 +293,11 @@ Examples:
                 "Cannot combine --resume with --target/--target-list. "
                 "--resume picks up where the prior run left off, including the "
                 "original target list."
+            )
+        if args.backend == "claude-code":
+            parser.error(
+                "--resume is not supported with --backend claude-code: that run history is "
+                "agent-graph-specific. Start a fresh scan instead."
             )
         _load_resume_state(args, parser)
         agents_path = runtime_state_dir(run_dir_for(args.resume)) / "agents.json"
