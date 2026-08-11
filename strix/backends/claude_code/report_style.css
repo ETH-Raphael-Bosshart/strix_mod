@@ -1,0 +1,506 @@
+/* Strix penetration test report — professional print/PDF stylesheet.
+   Self-contained: no external CDN/font/network requests, so a report renders
+   identically offline, years from now. Inter / JetBrains Mono are expected to
+   be installed system-side (see containers + host setup); the stacks below
+   fall back gracefully to system sans/mono if not. */
+
+:root {
+  --critical: #DC2626;
+  --high: #EA580C;
+  --medium: #CA8A04;
+  --low: #2563EB;
+  --info: #6B7280;
+
+  --ink: #111827;
+  --body-text: #1f2937;
+  --muted: #6b7280;
+  --border: #e5e7eb;
+  --bg-soft: #f9fafb;
+
+  --font-body: 'Inter', 'Helvetica Neue', Helvetica, Arial, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, 'SFMono-Regular', Consolas,
+    'Liberation Mono', monospace;
+}
+
+* { box-sizing: border-box; }
+
+html { font-size: 10.5pt; }
+
+body {
+  margin: 0;
+  font-family: var(--font-body);
+  color: var(--body-text);
+  line-height: 1.5;
+  background: #fff;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Page setup — margins, running page numbers                             */
+/* ---------------------------------------------------------------------- */
+
+@page {
+  size: A4;
+  margin: 2.5cm;
+
+  @bottom-center {
+    content: "Seite " counter(page) " von " counter(pages);
+    font-family: var(--font-body);
+    font-size: 8pt;
+    color: var(--muted);
+  }
+}
+
+/* Cover page carries no folio and no margins of its own content box. */
+@page cover {
+  margin: 0;
+  @bottom-center { content: none; }
+}
+
+.page-break { break-before: page; page-break-before: always; }
+
+h1, h2, h3, h4, h5, h6 { margin: 0 0 0.75rem; font-weight: 700; color: var(--ink); }
+h2 {
+  font-size: 1.6rem;
+  border-bottom: 2px solid var(--border);
+  padding-bottom: 0.5rem;
+  margin: 0 0 1.5rem;
+}
+h3 { font-size: 1.2rem; margin-top: 1.5rem; }
+h4 { font-size: 1rem; margin-top: 1.25rem; color: #374151; }
+
+p { margin: 0 0 1em; color: var(--body-text); }
+ul, ol { padding-left: 1.4rem; margin: 0 0 1em; }
+li { margin-bottom: 0.3em; }
+a { color: #2563eb; text-decoration: none; }
+
+section { padding: 2.2rem 0; }
+section + section { border-top: none; }
+
+/* ---------------------------------------------------------------------- */
+/* Code blocks — no external Pygments CSS needed, classes come inline     */
+/* ---------------------------------------------------------------------- */
+
+pre.code-block {
+  background: #1e1e2e;
+  color: #cdd6f4;
+  padding: 16px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  margin: 0 0 1em;
+}
+pre.code-block code { font-family: inherit; background: none; padding: 0; }
+
+/* Pygments token colors — a Catppuccin-Mocha-flavoured palette matched to
+   the #1e1e2e/#cdd6f4 block background above. */
+.hl-k,  .hl-kd, .hl-kr, .hl-kc, .hl-kn { color: #cba6f7; }  /* Keyword family    */
+.hl-n  { color: #cdd6f4; }              /* Name                    */
+.hl-nf { color: #89b4fa; }              /* Name.Function           */
+.hl-nb { color: #89b4fa; }              /* Name.Builtin            */
+.hl-nc, .hl-nn, .hl-nt { color: #f9e2af; } /* Name.Class/Namespace/Tag */
+.hl-na { color: #94e2d5; }              /* Name.Attribute          */
+.hl-ne { color: #f38ba8; }              /* Name.Exception          */
+.hl-s,  .hl-s1, .hl-s2, .hl-l { color: #a6e3a1; } /* String/Literal */
+.hl-se { color: #f5c2e7; }              /* String.Escape           */
+.hl-mi, .hl-m, .hl-il { color: #fab387; } /* Number                */
+.hl-c,  .hl-c1, .hl-cm { color: #6c7086; font-style: italic; } /* Comment  */
+.hl-o  { color: #94e2d5; }              /* Operator                */
+.hl-p  { color: #cdd6f4; }              /* Punctuation             */
+.hl-w  { color: inherit; }              /* Whitespace              */
+.hl-gp { color: #6c7086; }              /* Generic.Prompt ($, >)   */
+.hl-go { color: #a6adc8; }              /* Generic.Output          */
+.hl-err{ color: #f38ba8; }              /* Error                   */
+.hl-nv { color: #f5c2e7; }              /* Name.Variable           */
+
+code.inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0.05em 0.35em;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Title / cover page                                                     */
+/* ---------------------------------------------------------------------- */
+
+.cover {
+  page: cover;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 3.2cm 2.8cm;
+  background: linear-gradient(160deg, #0b1120 0%, #111827 55%, #1e293b 100%);
+  color: #f8fafc;
+}
+
+.cover .brand-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #93c5fd;
+}
+.cover .brand-mark {
+  width: 2rem; height: 2rem; border-radius: 0.5rem;
+  background: linear-gradient(135deg, #2563eb, #7c3aed);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 1.1rem; font-weight: 800; color: #fff;
+}
+
+.cover .cover-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+}
+.cover .kicker {
+  font-size: 0.85rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #93c5fd;
+  margin-bottom: 0.75rem;
+}
+.cover h1 {
+  font-size: 2.9rem;
+  color: #fff;
+  margin-bottom: 0.4rem;
+  letter-spacing: -0.01em;
+}
+.cover .target {
+  font-size: 1.35rem;
+  color: #cbd5e1;
+  margin-bottom: 2.2rem;
+  word-break: break-word;
+}
+
+.risk-badge {
+  align-self: center;
+  width: 11.5rem; height: 11.5rem; border-radius: 50%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  color: #fff; margin: 0 auto 2.2rem;
+  border: 6px solid rgba(255,255,255,0.12);
+}
+.risk-badge .risk-label { font-size: 0.7rem; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.85; }
+.risk-badge .risk-value { font-size: 1.65rem; font-weight: 800; text-transform: uppercase; }
+.risk-critical { background: radial-gradient(circle at 30% 30%, var(--critical), #7f1d1d); }
+.risk-high { background: radial-gradient(circle at 30% 30%, var(--high), #7c2d12); }
+.risk-medium { background: radial-gradient(circle at 30% 30%, var(--medium), #713f12); }
+.risk-low { background: radial-gradient(circle at 30% 30%, var(--low), #1e3a8a); }
+.risk-informational { background: radial-gradient(circle at 30% 30%, var(--info), #374151); }
+
+.cover .stat-row { display: flex; justify-content: center; gap: 2.1rem; margin-bottom: 0.5rem; }
+.cover .stat { text-align: center; }
+.cover .stat .n { font-size: 1.7rem; font-weight: 800; }
+.cover .stat .label { font-size: 0.68rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.08em; }
+.cover .stat.critical .n { color: #f87171; }
+.cover .stat.high .n { color: #fb923c; }
+.cover .stat.medium .n { color: #fbbf24; }
+.cover .stat.low .n { color: #60a5fa; }
+.cover .stat.info .n { color: #cbd5e1; }
+
+.cover .cover-footer {
+  border-top: 1px solid rgba(255,255,255,0.15);
+  padding-top: 1.1rem;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem 1.5rem;
+  font-size: 0.78rem;
+  color: #94a3b8;
+}
+.cover .cover-footer .k { color: #64748b; text-transform: uppercase; font-size: 0.65rem; letter-spacing: 0.08em; }
+.cover .cover-footer .v { color: #e2e8f0; }
+.cover .classification {
+  display: inline-block;
+  margin-top: 1rem;
+  padding: 0.3rem 0.9rem;
+  border: 1px solid rgba(255,255,255,0.3);
+  border-radius: 999px;
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #fca5a5;
+}
+.cover .frameworks { margin-top: 0.6rem; font-size: 0.72rem; color: #64748b; }
+
+/* ---------------------------------------------------------------------- */
+/* Table of contents                                                      */
+/* ---------------------------------------------------------------------- */
+
+.toc-list { list-style: none; padding: 0; margin: 0; }
+.toc-entry {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px dotted var(--border);
+  font-size: 0.98rem;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.toc-entry:hover .toc-title { text-decoration: underline; }
+.toc-entry .toc-title { color: var(--ink); font-weight: 600; white-space: nowrap; }
+.toc-entry .toc-fill { flex: 1; border-bottom: 1px dotted #cbd5e1; height: 0; }
+.toc-entry::after {
+  content: target-counter(attr(href url), page);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.toc-entry.toc-sub { padding-left: 1.2rem; font-size: 0.88rem; }
+.toc-entry.toc-sub .toc-title { font-weight: 400; color: #374151; }
+
+/* ---------------------------------------------------------------------- */
+/* Executive summary — KPI cards, risk badge, compliance bars             */
+/* ---------------------------------------------------------------------- */
+
+.kpi-row { display: flex; gap: 0.9rem; margin: 0 0 1.75rem; }
+.kpi-card {
+  flex: 1;
+  border-radius: 0.6rem;
+  padding: 0.9rem 0.6rem;
+  text-align: center;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--info);
+}
+.kpi-card .kpi-n { font-size: 1.6rem; font-weight: 800; color: var(--ink); }
+.kpi-card .kpi-label { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-top: 0.15rem; }
+.kpi-card.total { border-top-color: #4338ca; }
+.kpi-card.critical { border-top-color: var(--critical); }
+.kpi-card.critical .kpi-n { color: var(--critical); }
+.kpi-card.high { border-top-color: var(--high); }
+.kpi-card.high .kpi-n { color: var(--high); }
+.kpi-card.medium { border-top-color: var(--medium); }
+.kpi-card.medium .kpi-n { color: var(--medium); }
+.kpi-card.low { border-top-color: var(--low); }
+.kpi-card.low .kpi-n { color: var(--low); }
+.kpi-card.info { border-top-color: var(--info); }
+
+.risk-summary {
+  display: flex;
+  align-items: center;
+  gap: 1.4rem;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 1.25rem 1.5rem;
+  margin-bottom: 1.75rem;
+}
+.risk-pill {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0.55rem 1.4rem; border-radius: 999px;
+  color: #fff; font-weight: 800; font-size: 1.05rem; text-transform: uppercase;
+  letter-spacing: 0.04em; white-space: nowrap;
+}
+.risk-pill.critical { background: var(--critical); }
+.risk-pill.high { background: var(--high); }
+.risk-pill.medium { background: var(--medium); }
+.risk-pill.low { background: var(--low); }
+.risk-pill.informational { background: var(--info); }
+.risk-summary .risk-score-text { color: var(--body-text); font-size: 0.92rem; }
+.risk-summary .risk-score-text strong { color: var(--ink); }
+
+.progress-group { margin-bottom: 1.75rem; }
+.progress-row { margin-bottom: 0.9rem; }
+.progress-row .progress-label {
+  display: flex; justify-content: space-between; font-size: 0.85rem;
+  margin-bottom: 0.3rem; color: var(--body-text);
+}
+.progress-row .progress-label strong { color: var(--ink); }
+.progress-track {
+  height: 0.55rem; border-radius: 999px; background: var(--border); overflow: hidden;
+}
+.progress-fill { height: 100%; border-radius: 999px; background: #2563eb; }
+.progress-fill.soc2 { background: #2563eb; }
+.progress-fill.iso27001 { background: #16a34a; }
+.progress-caveat { font-size: 0.72rem; color: var(--muted); margin-top: 0.6rem; }
+
+/* ---------------------------------------------------------------------- */
+/* Finding cards                                                          */
+/* ---------------------------------------------------------------------- */
+
+.severity-group-heading {
+  font-size: 1.05rem;
+  margin: 1.6rem 0 0.9rem;
+  padding-bottom: 0.3rem;
+  border-bottom: 1px solid var(--border);
+  break-after: avoid;
+}
+.severity-group-heading.critical { color: var(--critical); }
+.severity-group-heading.high { color: var(--high); }
+.severity-group-heading.medium { color: var(--medium); }
+.severity-group-heading.low { color: var(--low); }
+.severity-group-heading.informational { color: var(--info); }
+
+.finding {
+  /* No break-inside: avoid here on purpose — a finding card (description +
+     PoC + remediation + evidence) routinely exceeds one page's remaining
+     space. Forcing it whole onto the next page left large blank gaps under
+     severity headings; letting it split, with the smaller boxes/header below
+     kept intact, reads as a normal audit-report page break instead. */
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--info);
+  border-radius: 0.5rem;
+  padding: 20px;
+  margin-bottom: 24px;
+}
+.finding.critical { border-left-color: var(--critical); }
+.finding.high { border-left-color: var(--high); }
+.finding.medium { border-left-color: var(--medium); }
+.finding.low { border-left-color: var(--low); }
+.finding.informational { border-left-color: var(--info); }
+
+.finding-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  margin-bottom: 0.9rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--border);
+  break-inside: avoid;
+  break-after: avoid;
+}
+.finding-id { font-family: var(--font-mono); font-size: 0.72rem; color: var(--muted); }
+.finding-title { font-size: 1.1rem; font-weight: 700; margin: 0.15rem 0 0; color: var(--ink); }
+.finding-badges { display: flex; gap: 0.4rem; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+
+.badge {
+  display: inline-block; padding: 0.28rem 0.7rem; border-radius: 999px;
+  font-size: 0.72rem; font-weight: 700; color: #fff; white-space: nowrap;
+  text-transform: uppercase; letter-spacing: 0.03em;
+}
+.badge.critical { background: var(--critical); }
+.badge.high { background: var(--high); }
+.badge.medium { background: var(--medium); }
+.badge.low { background: var(--low); }
+.badge.informational { background: var(--info); }
+.badge.outline {
+  background: #fff; color: var(--body-text); border: 1px solid var(--border);
+  font-family: var(--font-mono); text-transform: none; letter-spacing: 0;
+}
+
+.field-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem 1.5rem;
+  font-size: 0.85rem; margin-bottom: 1rem; color: var(--body-text);
+}
+.field-grid .k { color: var(--muted); }
+
+.finding h5 { font-size: 0.92rem; color: #374151; margin: 1rem 0 0.35rem; font-weight: 700; }
+.finding h5:first-child { margin-top: 0; }
+
+.poc-box, .remediation-box, .compliance-box, .evidence-box {
+  border-radius: 0.5rem; padding: 1rem; margin: 0.75rem 0;
+  break-inside: avoid;
+}
+.poc-box, .evidence-box { background: var(--bg-soft); }
+.remediation-box { background: #f0fdf4; }
+.remediation-box h5 { color: #166534; }
+.remediation-box p, .remediation-box li { color: #15803d; }
+.compliance-box { border-top: 1px solid var(--border); border-radius: 0; padding: 1rem 0 0; margin-bottom: 0; }
+.control-tag {
+  font-family: var(--font-mono); background: var(--bg-soft);
+  border: 1px solid var(--border);
+  padding: 0.1rem 0.5rem; border-radius: 0.25rem; margin-right: 0.4rem; font-size: 0.8rem;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Timeline                                                               */
+/* ---------------------------------------------------------------------- */
+
+.phase-row {
+  display: flex; align-items: center; gap: 1rem;
+  background: var(--bg-soft); border-radius: 0.5rem; padding: 0.9rem 1rem; margin-bottom: 0.6rem;
+  break-inside: avoid;
+}
+.phase-dot {
+  width: 1.6rem; height: 1.6rem; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 0.8rem;
+}
+.phase-dot.completed { background: var(--low); }
+.phase-dot.running { background: #2563eb; }
+.phase-dot.pending { background: #9ca3af; }
+.phase-name { font-weight: 700; font-size: 0.92rem; }
+.phase-plugins { font-size: 0.8rem; color: var(--muted); }
+
+/* ---------------------------------------------------------------------- */
+/* Appendix                                                                */
+/* ---------------------------------------------------------------------- */
+
+.appendix-block { margin-bottom: 1.5rem; break-inside: avoid; }
+.config-grid {
+  display: grid; grid-template-columns: 1fr 2fr; gap: 0.5rem 1rem;
+  font-size: 0.88rem; background: var(--bg-soft); border: 1px solid var(--border);
+  border-radius: 0.5rem; padding: 1rem 1.2rem; margin-bottom: 1.25rem;
+}
+.config-grid .k { color: var(--muted); }
+.config-grid .v { color: var(--ink); font-family: var(--font-mono); font-size: 0.82rem; word-break: break-word; }
+
+details.raw-output {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  margin-bottom: 0.75rem;
+  break-inside: avoid;
+}
+details.raw-output summary {
+  cursor: pointer;
+  padding: 0.65rem 1rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--bg-soft);
+  border-radius: 0.5rem;
+  list-style: none;
+}
+details.raw-output summary::-webkit-details-marker { display: none; }
+details.raw-output summary::before { content: "▸ "; color: var(--muted); }
+details.raw-output[open] summary::before { content: "▾ "; }
+details.raw-output summary .raw-meta { font-weight: 400; color: var(--muted); font-family: var(--font-mono); font-size: 0.75rem; }
+details.raw-output pre.code-block { border-radius: 0 0 0.5rem 0.5rem; margin: 0; }
+
+/* Print/PDF: WeasyPrint has no interactivity, so every <details> renders
+   permanently expanded — appendix output is always fully present on paper. */
+@media print {
+  details.raw-output { break-inside: avoid; }
+}
+
+.footer-note {
+  color: var(--muted); font-size: 0.78rem; border-top: 1px solid var(--border);
+  margin-top: 2.5rem; padding-top: 1.25rem;
+}
+.footer-note p { margin: 0.15rem 0; }
+
+/* ---------------------------------------------------------------------- */
+/* Retest comparison                                                      */
+/* ---------------------------------------------------------------------- */
+
+.retest-summary { display: flex; gap: 0.9rem; margin-bottom: 1.5rem; }
+.retest-stat {
+  flex: 1; text-align: center; border-radius: 0.6rem; padding: 0.9rem 0.6rem;
+  border: 1px solid var(--border);
+}
+.retest-stat .n { font-size: 1.5rem; font-weight: 800; }
+.retest-stat .label { font-size: 0.68rem; text-transform: uppercase; color: var(--muted); }
+.retest-stat.fixed { background: #f0fdf4; } .retest-stat.fixed .n { color: #16a34a; }
+.retest-stat.persisting { background: #fef2f2; } .retest-stat.persisting .n { color: var(--critical); }
+.retest-stat.new { background: #fffbeb; } .retest-stat.new .n { color: var(--medium); }
+
+.retest-list { list-style: none; padding: 0; margin: 0 0 1.5rem; }
+.retest-list li {
+  padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); font-size: 0.88rem;
+  display: flex; justify-content: space-between; gap: 1rem;
+}
+.retest-list li .rl-title { color: var(--ink); }
+.retest-list li .rl-sev { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; }

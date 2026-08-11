@@ -45,6 +45,14 @@ dependencies = [
   "caido-sdk-client>=0.2.0",
   "reportlab>=4.0",
   "pypdf>=5.0",
+  "jinja2>=3.1",
+  # HTML->PDF pipeline for the claude-code backend's structured report export
+  # (strix/reporting/generators/pdf_generator.py) — renders the same Jinja2
+  # template used for the HTML export instead of hand-rolled reportlab
+  # flowables, so escaping/markup is handled once, correctly, by a real HTML
+  # renderer instead of reportlab's fragile Paragraph-XML parser.
+  "weasyprint>=62.0",
+  "pygments>=2.17",
   # Cap <49: 49.x drops the universal2 macOS wheel (arm64-only), which breaks
   # the Intel macOS (macos-x86_64) release build's `uv sync --frozen`.
   "cryptography>=48.0.1,<49",
@@ -55,6 +63,11 @@ dependencies = [
 vertex = ["google-auth>=2.0.0"]
 bedrock = ["boto3>=1.28.0"]
 claude-code = ["mcp>=1.0.0"]
+knowledge = ["chromadb>=0.5"]
+dashboard = ["streamlit>=1.30"]
+# NVIDIA GPU/VRAM introspection for the local-llm backend. Optional: absent
+# pynvml just makes discovery fall back to parsing `nvidia-smi` CLI output.
+local-llm = ["pynvml>=11.5"]
 
 [project.scripts]
 strix = "strix.interface.main:main"
@@ -70,6 +83,13 @@ dev = [
   "pytest>=8.3",
   "pytest-asyncio>=0.24",
   "types-requests>=2.32",
+  # Needed to run tests/test_rag_engine.py against the real chromadb API
+  # rather than mocking it out; strix/knowledge/rag_engine.py itself only
+  # needs this via the optional `knowledge` extra at runtime.
+  "chromadb>=0.5",
+  # Same rationale for strix/dashboard: tests run the real app.py via
+  # streamlit.testing.v1.AppTest rather than mocking Streamlit away.
+  "streamlit>=1.30",
 ]
 
 [tool.pytest.ini_options]
@@ -137,6 +157,7 @@ module = [
     "pypdf.*",
     "yaml.*",
     "pygments.*",
+    "pynvml.*",
 ]
 ignore_missing_imports = true
 disable_error_code = ["import-untyped"]
@@ -230,6 +251,15 @@ ignore = [
 # Test doubles use fixture tokens/passwords and match a callee signature whose
 # args they intentionally ignore.
 "tests/test_viewer_auth.py" = ["S105", "S106", "ARG001"]
+"tests/test_ci_integration.py" = ["S106", "ARG001", "ARG005"]
+# random.Random(seed) here is for deterministic test fixtures, not
+# cryptographic use.
+"tests/test_payload_genetics.py" = ["S311"]
+# Fake streamlit/subprocess doubles: signatures intentionally match the
+# real callee (unused params), and tuple-unpacked return values are
+# asserted individually rather than all bound.
+"tests/test_dashboard_retest.py" = ["ARG005", "RUF059", "PYI034"]
+"tests/test_dashboard_app.py" = ["PYI034", "ARG002"]
 "tests/test_codex_auth.py" = ["S105", "S106", "SLF001"]
 # Hatchling loads the build hook by path, not as an importable package.
 "scripts/tui_sidecar_hook.py" = ["INP001"]
@@ -304,6 +334,48 @@ ignore = [
 "strix/interface/interactive.py" = ["PLC0415"]
 "strix/interface/tui/runtime.py" = ["PLC0415"]
 "strix/interface/tui/backend/controller.py" = ["PLC0415"]
+# Scan orchestration entry point: sandbox setup, MCP bridge wiring, and the
+# claude CLI subprocess launch are one cohesive sequence — splitting it would
+# obscure the flow without simplifying it.
+"strix/backends/claude_code/backend.py" = ["PLR0912", "PLR0915"]
+# Same rationale as claude_code/backend.py — one cohesive sandbox-setup +
+# codex CLI subprocess launch sequence.
+"strix/backends/codex/backend.py" = ["PLR0912", "PLR0915"]
+# Same rationale again: discovery -> model auto-select -> sandbox setup ->
+# in-process agent loop is one cohesive scan orchestration sequence.
+# PLR0911 is _dispatch_tool_call's flat name-to-handler dispatch, same shape
+# as mcp_bridge.py's call_tool below (which this mirrors minus the MCP
+# transport).
+"strix/backends/local_llm/backend.py" = ["PLR0911", "PLR0912", "PLR0915"]
+# shell=True is intentional: session.exec() runs arbitrary sandboxed tool
+# commands (the whole point of the bridge), not host-side shell input. Tool
+# dispatch is a flat name-to-handler match, same shape as
+# strix/tools/proxy/tools.py's already-ignored PLR0911. Lazy caido_api import
+# avoids importing the proxy client for scans that never use it.
+"strix/backends/claude_code/mcp_bridge.py" = ["S604", "PLR0911", "PLR0912", "PLC0415"]
+# Same shell=True rationale as mcp_bridge.py: these run read-only recon
+# commands inside the sandbox via session.exec(), not host-side shell input.
+"strix/planner/discovery.py" = ["S604"]
+# Flat question-id-to-field dispatch, same shape as mcp_bridge.py's
+# already-ignored PLR0912/PLR0911 tool dispatch — one branch per question,
+# splitting it apart would obscure the mapping rather than clarify it.
+"strix/planner/scope_clarification.py" = ["PLR0912"]
+# Same rationale: one branch per discovery-finding -> plugin mapping.
+"strix/planner/plugin_selector.py" = ["PLR0912"]
+# Same rationale: one branch per discovery-finding -> instruction sentence.
+"strix/planner/executor.py" = ["PLR0912"]
+# Lazy chromadb import: it's an optional dependency (strix-agent[knowledge]);
+# importing it at module load would break `strix --backend claude-code` for
+# everyone who hasn't opted into the knowledge/RAG extra.
+"strix/knowledge/rag_engine.py" = ["PLC0415"]
+"strix/agents/react_engine.py" = ["PLC0415"]
+# Lazy streamlit import: it's an optional dependency (strix-agent[dashboard]);
+# keeping the module's pure data functions importable without it (as the
+# tests do) requires not importing it at module load.
+"strix/dashboard/app.py" = ["PLC0415"]
+# Validation checks + conditional argv-building for four backends' worth of
+# optional flags — one cohesive launch sequence, not a design smell.
+"strix/dashboard/scan_launcher.py" = ["PLR0912"]
 
 [tool.ruff.lint.isort]
 force-single-line = false

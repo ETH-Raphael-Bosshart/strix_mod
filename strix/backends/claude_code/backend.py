@@ -32,6 +32,7 @@ duration of the scan.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -41,8 +42,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import uvicorn
 from rich.console import Console
@@ -51,24 +53,37 @@ from rich.text import Text
 
 from strix.config import load_settings
 from strix.core.paths import run_dir_for
+from strix.plugins.registry import PluginRegistry
+from strix.report.writer import read_run_record, write_run_record
+from strix.reporting.collector import ReportCollector
+from strix.reporting.generators.html_generator import HTMLReportGenerator
+from strix.reporting.generators.json_generator import JSONReportGenerator
+from strix.reporting.generators.pdf_generator import PDFReportGenerator
 from strix.runtime import session_manager
 
-from .mcp_bridge import TOOL_NAMES, build_asgi_app, build_server
+from . import run_history
+from .mcp_bridge import build_asgi_app, build_server, resolve_tools
 from .prompts import build_system_prompt
-from .reporting import ReportManager
+from .reporting import ReportManager, salvage_incomplete_report
 
 
 if TYPE_CHECKING:
     import argparse
+    from collections.abc import Callable
+
+    from strix.reporting.models import PentestReport
 
 logger = logging.getLogger(__name__)
 
 _MCP_SERVER_NAME = "strix-pentest"
 _DERIVED_IMAGE = "strix-sandbox-claude-code:local"
 _CONTAINER_HOME = "/home/pentester"
+# Resolved once so the subprocess.run() calls below pass an absolute path
+# instead of a bare "docker" (existence is already checked at scan start).
+_DOCKER = shutil.which("docker") or "docker"
 
 
-def _resolve_sandbox_image() -> str:
+def resolve_sandbox_image() -> str:
     image = load_settings().runtime.image
     if not image:
         raise RuntimeError("strix_image is not configured. Set it in ~/.strix/cli-config.json.")
@@ -80,14 +95,14 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
-def _ensure_claude_image(console: Console, base_image: str) -> str:
+def ensure_claude_image(console: Console, base_image: str) -> str:
     """Build (if missing) a derived sandbox image with the ``claude`` CLI baked in.
 
     Never mutates the shared image the agent-graph backend uses — this is a
     separately tagged local image, built from ``containers/Dockerfile.claude-code``.
     """
-    check = subprocess.run(
-        ["docker", "image", "inspect", _DERIVED_IMAGE], capture_output=True, check=False
+    check = subprocess.run(  # noqa: S603
+        [_DOCKER, "image", "inspect", _DERIVED_IMAGE], capture_output=True, check=False
     )
     if check.returncode == 0:
         return _DERIVED_IMAGE
@@ -97,9 +112,9 @@ def _ensure_claude_image(console: Console, base_image: str) -> str:
         f"({_DERIVED_IMAGE}, first run only)...[/]"
     )
     dockerfile = _repo_root() / "containers" / "Dockerfile.claude-code"
-    build = subprocess.run(
+    build = subprocess.run(  # noqa: S603
         [
-            "docker", "build",
+            _DOCKER, "build",
             "-f", str(dockerfile),
             "--build-arg", f"BASE_IMAGE={base_image}",
             "-t", _DERIVED_IMAGE,
@@ -115,6 +130,127 @@ def _ensure_claude_image(console: Console, base_image: str) -> str:
     return _DERIVED_IMAGE
 
 
+def _resolve_enabled_plugins(args: argparse.Namespace) -> list[str] | None:
+    """Resolve --plugins/--plugin-category/--traffic-audit/--tls-only into one
+    de-duplicated, order-preserving plugin name list (or None if none requested)."""
+    if not PluginRegistry.all():
+        PluginRegistry.discover()
+
+    enabled: list[str] = []
+
+    plugins_arg = getattr(args, "plugins", None)
+    if plugins_arg:
+        enabled += [p.strip() for p in plugins_arg.split(",") if p.strip()]
+
+    category_arg = getattr(args, "plugin_category", None)
+    if category_arg:
+        for cat in category_arg.split(","):
+            enabled += list(PluginRegistry.by_category(cat.strip()).keys())
+
+    if getattr(args, "traffic_audit", False):
+        enabled += [
+            "testssl", "sslyze", "securityheaders", "dns_exfil", "mitmproxy", "network_ingress",
+        ]
+
+    if getattr(args, "tls_only", False):
+        enabled += ["testssl", "sslyze"]
+
+    if not enabled:
+        return None
+
+    seen: set[str] = set()
+    deduped = [p for p in enabled if not (p in seen or seen.add(p))]  # type: ignore[func-returns-value]
+    unknown = [p for p in deduped if PluginRegistry.get(p) is None]
+    if unknown:
+        raise RuntimeError(
+            f"Unknown plugin(s): {', '.join(unknown)}. "
+            "Run `strix --list-plugins` to see available plugins."
+        )
+    return deduped
+
+
+class _ReportGenerator(Protocol):
+    def generate(self, report: PentestReport, output_path: str) -> str: ...
+
+
+_REPORT_FORMAT_ALL = ("html", "pdf", "json")
+_REPORT_GENERATORS: dict[str, Callable[[], _ReportGenerator]] = {
+    "html": HTMLReportGenerator,
+    "pdf": PDFReportGenerator,
+    "json": JSONReportGenerator,
+}
+_COMPLIANCE_FRAMEWORKS_ALL = ("SOC2", "ISO27001")
+
+
+def _resolve_report_formats(args: argparse.Namespace) -> list[str] | None:
+    """Resolve --report-format into a concrete list of formats, or None if not requested.
+
+    None (the default) means no ReportCollector is created at all — the
+    markdown report behaves exactly as before --report-format existed.
+    """
+    fmt = getattr(args, "report_format", None)
+    if not fmt:
+        return None
+    return list(_REPORT_FORMAT_ALL) if fmt == "all" else [fmt]
+
+
+def _resolve_compliance_frameworks(args: argparse.Namespace) -> list[str]:
+    frameworks = getattr(args, "compliance", None)
+    return list(frameworks) if frameworks else list(_COMPLIANCE_FRAMEWORKS_ALL)
+
+
+def _generate_reports(
+    console: Console, report: PentestReport, formats: list[str], out_dir: Path
+) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for fmt in formats:
+        generator_cls = _REPORT_GENERATORS.get(fmt)
+        if generator_cls is None:
+            continue
+        path = generator_cls().generate(report, str(out_dir / f"report.{fmt}"))
+        console.print(f"[dim]{fmt.upper()} Report: {path}[/]")
+
+
+def _plugins_image_tag(enabled_plugins: list[str]) -> str:
+    digest = hashlib.sha256(",".join(sorted(enabled_plugins)).encode()).hexdigest()[:12]
+    return f"strix-sandbox-claude-code-plugins:{digest}"
+
+
+def _ensure_plugins_image(console: Console, base_image: str, enabled_plugins: list[str]) -> str:
+    """Build (if missing) an image layering the given plugins' tools on top of
+    the claude-code derived image. Tagged by a hash of the plugin set so a
+    changed plugin registry (new/removed plugin) invalidates the cache, while
+    an unchanged registry always resolves to the same tag and reuses the
+    already-built image instead of rebuilding.
+    """
+    tag = _plugins_image_tag(enabled_plugins)
+    check = subprocess.run(  # noqa: S603
+        [_DOCKER, "image", "inspect", tag], capture_output=True, check=False
+    )
+    if check.returncode == 0:
+        return tag
+
+    console.print(
+        f"[dim]Building plugins image for [{', '.join(enabled_plugins)}] "
+        f"({tag}, first run with this combination only)...[/]"
+    )
+    dockerfile_content = PluginRegistry.get_dockerfile(enabled_plugins, base_image=base_image)
+    dockerfile_path = _repo_root() / "containers" / f"Dockerfile.plugins-{tag.split(':')[-1]}"
+    dockerfile_path.write_text(dockerfile_content)
+    try:
+        build = subprocess.run(  # noqa: S603
+            [_DOCKER, "build", "-f", str(dockerfile_path), "-t", tag, str(dockerfile_path.parent)],
+            check=False,
+        )
+        if build.returncode != 0:
+            raise RuntimeError(
+                f"Failed to build plugins image {tag}. See docker build output above."
+            )
+    finally:
+        dockerfile_path.unlink(missing_ok=True)
+    return tag
+
+
 def _docker_bridge_gateway() -> str:
     """Host address reachable from containers on the default bridge network.
 
@@ -124,8 +260,11 @@ def _docker_bridge_gateway() -> str:
     containers on that bridge network.
     """
     try:
-        out = subprocess.run(
-            ["docker", "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"],
+        out = subprocess.run(  # noqa: S603
+            [
+                _DOCKER, "network", "inspect", "bridge",
+                "--format", "{{(index .IPAM.Config 0).Gateway}}",
+            ],
             capture_output=True, text=True, check=True,
         )
         gateway = out.stdout.strip()
@@ -143,11 +282,34 @@ def _find_free_port(host: str) -> int:
 
 
 def _docker_cp(src: str, dst: str) -> None:
-    subprocess.run(["docker", "cp", src, dst], check=True, capture_output=True)
+    subprocess.run([_DOCKER, "cp", src, dst], check=True, capture_output=True)  # noqa: S603
 
 
 def _docker_exec_root(container_id: str, *cmd: str) -> None:
-    subprocess.run(["docker", "exec", "-u", "root", container_id, *cmd], check=True, capture_output=True)
+    subprocess.run(  # noqa: S603
+        [_DOCKER, "exec", "-u", "root", container_id, *cmd], check=True, capture_output=True
+    )
+
+
+def _check_oom_killed(container_id: str) -> str | None:
+    """Best-effort: turn a bare exit-137 into an actionable message by asking
+    the container's own cgroup whether it was the one that got OOM-killed
+    (vs. some other SIGKILL source, e.g. an out-of-band container.kill()).
+    Must run before session_manager.cleanup() removes the container."""
+    result = subprocess.run(  # noqa: S603
+        [_DOCKER, "inspect", "--format", "{{.State.OOMKilled}}", container_id],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    if result.returncode != 0:
+        return None
+    if result.stdout.strip() == "true":
+        return (
+            "Sandbox container ran out of memory (OOMKilled) and was killed. "
+            "Set STRIX_SANDBOX_MEM_LIMIT to cap sandbox memory, or free up host RAM."
+        )
+    return None
 
 
 def _stage_claude_credentials(container_id: str) -> None:
@@ -170,10 +332,12 @@ def _stage_claude_credentials(container_id: str) -> None:
     _docker_cp(str(host_config), f"{container_id}:{_CONTAINER_HOME}/.claude.json")
     _docker_cp(str(host_creds), f"{container_id}:{_CONTAINER_HOME}/.claude/.credentials.json")
     _docker_exec_root(
-        container_id, "chown", "-R", "pentester:pentester", f"{_CONTAINER_HOME}/.claude.json", f"{_CONTAINER_HOME}/.claude"
+        container_id, "chown", "-R", "pentester:pentester",
+        f"{_CONTAINER_HOME}/.claude.json", f"{_CONTAINER_HOME}/.claude",
     )
     _docker_exec_root(
-        container_id, "chmod", "600", f"{_CONTAINER_HOME}/.claude.json", f"{_CONTAINER_HOME}/.claude/.credentials.json"
+        container_id, "chmod", "600",
+        f"{_CONTAINER_HOME}/.claude.json", f"{_CONTAINER_HOME}/.claude/.credentials.json",
     )
 
 
@@ -213,134 +377,304 @@ def _build_initial_prompt(targets_info: list[dict[str, Any]], scan_mode: str) ->
 
 def _print_panel(console: Console, title: str, body: str, style: str = "#22c55e") -> None:
     console.print()
-    console.print(Panel(Text(body), title=f"[bold white]{title}", title_align="left", border_style=style, padding=(1, 2)))
+    console.print(
+        Panel(
+            Text(body),
+            title=f"[bold white]{title}",
+            title_align="left",
+            border_style=style,
+            padding=(1, 2),
+        )
+    )
     console.print()
+
+
+def _finalize_run_record(run_dir: Path, *, status: str, error: str | None = None) -> None:
+    """Stamp run.json with a terminal status once the scan is over.
+
+    The claude-code backend has no ReportState/telemetry (see the module
+    docstring) — nothing else ever marks a run finished. Without this, a
+    dashboard-launched scan stays ``"status": "running"`` forever even after
+    the process has exited, and a scan that failed before testing anything
+    (e.g. an expired OAuth session) renders identically to a clean 0-finding
+    pass — there's nothing to tell them apart.
+    """
+    record = read_run_record(run_dir)
+    if not record:
+        return
+    record["status"] = status
+    record["end_time"] = datetime.now(UTC).isoformat()
+    if error:
+        record["error"] = error
+    else:
+        record.pop("error", None)
+    write_run_record(run_dir, record)
 
 
 async def run_claude_code_scan(args: argparse.Namespace) -> int:
     console = Console()
-
-    if not shutil.which("docker"):
-        _print_panel(console, "DOCKER NOT FOUND", "Docker is required to run the sandbox.", style="red")
-        return 1
-
     run_dir = run_dir_for(args.run_name)
     run_dir.mkdir(parents=True, exist_ok=True)
-    report_path = (run_dir / "report.md").resolve()
-    report = ReportManager(report_path)
 
-    targets_info = getattr(args, "targets_info", []) or []
-    local_sources = getattr(args, "local_sources", []) or []
-    scan_mode = getattr(args, "scan_mode", "deep")
-
-    _print_panel(
-        console,
-        "STRIX",
-        f"Claude Code backend — penetration test starting\n\nTargets: "
-        f"{', '.join(t.get('original', '?') for t in targets_info) or '(workspace only)'}\n"
-        f"Report: {report_path}",
-    )
-
-    base_image = _resolve_sandbox_image()
-    image = _ensure_claude_image(console, base_image)
-
-    console.print("[dim]Starting sandbox container (this reuses the normal Strix runtime)...[/]")
-    bundle = await session_manager.create_or_reuse(
-        args.run_name,
-        image=image,
-        local_sources=local_sources,
-    )
-    session = bundle["session"]
-    caido_client = bundle.get("caido_client")
-
-    # Everything from here on must run inside try/finally: the sandbox
-    # container now exists, and session_manager.cleanup() is the only thing
-    # that tears it down. A raise before this point (e.g. create_or_reuse
-    # itself failing) never created a container, so nothing to clean up yet.
-    temp_dir = Path(tempfile.mkdtemp(prefix="strix-claude-"))
-    returncode = 1
-    server_task: asyncio.Task[None] | None = None
-    uv_server: uvicorn.Server | None = None
-    try:
-        # ``session`` is the SDK's public wrapper; the docker container id lives
-        # on its inner Docker-specific session (same access pattern strix.runtime's
-        # own docker_client.py already uses for out-of-band container kills).
-        container_id = getattr(getattr(session._inner, "state", None), "container_id", None)  # noqa: SLF001
-        if not container_id:
-            raise RuntimeError("Could not resolve the sandbox container id")
-
-        mcp_host = _docker_bridge_gateway()
-        mcp_port = _find_free_port(mcp_host)
-        token = secrets.token_urlsafe(32)
-
-        mcp_server = build_server(session, caido_client, report)
-        asgi_app = build_asgi_app(mcp_server, token)
-        uv_config = uvicorn.Config(app=asgi_app, host=mcp_host, port=mcp_port, log_level="warning", lifespan="on")
-        uv_server = uvicorn.Server(uv_config)
-        server_task = asyncio.create_task(uv_server.serve())
-        for _ in range(100):
-            if uv_server.started:
-                break
-            await asyncio.sleep(0.1)
-        else:
-            raise RuntimeError("MCP HTTP server failed to start")
-
-        console.print("[dim]Staging claude CLI credentials into the sandbox...[/]")
-        _stage_claude_credentials(container_id)
-
-        mcp_url = f"http://{mcp_host}:{mcp_port}/mcp"
-        container_mcp_path = _stage_mcp_config(container_id, temp_dir, mcp_url, token)
-
-        system_prompt = build_system_prompt(
-            targets_info,
-            scan_mode=scan_mode,
-            instruction=getattr(args, "instruction", None),
-            report_file=str(report_path),
+    if not shutil.which("docker"):
+        _print_panel(
+            console, "DOCKER NOT FOUND", "Docker is required to run the sandbox.", style="red"
         )
-        initial_prompt = _build_initial_prompt(targets_info, scan_mode)
-        allowed_tools = [f"mcp__{_MCP_SERVER_NAME}__{name}" for name in TOOL_NAMES]
+        _finalize_run_record(
+            run_dir, status="failed", error="Docker is required to run the sandbox."
+        )
+        return 1
 
-        claude_args = [
-            "docker", "exec",
-            "-u", "pentester",
-            "-e", "CLAUDE_CODE_SKIP_TRUST_DIALOG=1",
-            "-i", container_id,
-            "claude",
-            "--mcp-config", container_mcp_path,
-            "--strict-mcp-config",
-            "--append-system-prompt", system_prompt,
-            "--allowedTools", *allowed_tools,
-            "--permission-mode", "bypassPermissions",
-            "--dangerously-skip-permissions",
-        ]
+    report_path = (run_dir / "report.md").resolve()
+    returncode = 1
+    scan_error: str | None = None
+    history_record: run_history.RunRecord | None = None
+    try:
+        targets_info = getattr(args, "targets_info", []) or []
+        local_sources = getattr(args, "local_sources", []) or []
+        scan_mode = getattr(args, "scan_mode", "deep")
+        target_display = (
+            ", ".join(t.get("original", "?") for t in targets_info) or "(workspace only)"
+        )
 
-        non_interactive = bool(getattr(args, "non_interactive", False)) or not sys.stdin.isatty()
-        if non_interactive:
-            claude_args += ["--print"]
-        claude_args += [initial_prompt]
+        enabled_plugins = _resolve_enabled_plugins(args)
 
-        console.print("[dim]Launching Claude CLI inside the sandbox as `pentester`...[/]\n")
-        proc = await asyncio.create_subprocess_exec(*claude_args, env=os.environ.copy())
-        returncode = await proc.wait()
-    finally:
-        if uv_server is not None:
-            uv_server.should_exit = True
-        if server_task is not None:
-            try:
-                await asyncio.wait_for(server_task, timeout=10)
-            except Exception:  # noqa: BLE001
-                server_task.cancel()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        history_record = run_history.create_run(
+            target=target_display,
+            scan_mode=scan_mode,
+            plugins=enabled_plugins or [],
+            run_dir=str(run_dir.resolve()),
+            instruction=getattr(args, "instruction", None),
+            retest_of=getattr(args, "retest_of_run_id", None),
+        )
+
+        report_formats = _resolve_report_formats(args)
+        collector = (
+            ReportCollector(
+                run_dir / "reports",
+                target=", ".join(t.get("original", "?") for t in targets_info),
+                in_scope=[t.get("original", "") for t in targets_info],
+            )
+            if report_formats
+            else None
+        )
+        report = ReportManager(report_path, collector, history_record)
+        report.set_scan_config(
+            {
+                "run_id": history_record.run_id,
+                "scan_mode": scan_mode,
+                "targets": [t.get("original", "?") for t in targets_info],
+                "plugins": enabled_plugins or [],
+                "backend": "claude-code",
+            }
+        )
+
+        _print_panel(
+            console,
+            "STRIX",
+            f"Claude Code backend — penetration test starting\n\nTargets: "
+            f"{target_display}\n"
+            f"Report: {report_path}\n"
+            f"Run ID: {history_record.run_id}",
+        )
+
+        base_image = resolve_sandbox_image()
+        image = ensure_claude_image(console, base_image)
+        if enabled_plugins:
+            # Always build/reuse the image containing *every* registered plugin's
+            # tools, not just this scan's subset. A scan-specific subset image
+            # would need rebuilding the first time any new combination of
+            # plugins is selected; building everything once means the image is
+            # built exactly once, ever, and every future scan (any plugin mix)
+            # reuses it straight from the docker cache. The MCP tools actually
+            # exposed to the agent are still scoped to `enabled_plugins` below
+            # (see resolve_tools) — this only affects what's installed in the image.
+            image = _ensure_plugins_image(console, image, sorted(PluginRegistry.all().keys()))
+
+        console.print(
+            "[dim]Starting sandbox container (this reuses the normal Strix runtime)...[/]"
+        )
+        bundle = await session_manager.create_or_reuse(
+            args.run_name,
+            image=image,
+            local_sources=local_sources,
+        )
+        session = bundle["session"]
+        caido_client = bundle.get("caido_client")
+
+        # Everything from here on must run inside try/finally: the sandbox
+        # container now exists, and session_manager.cleanup() is the only thing
+        # that tears it down. A raise before this point (e.g. create_or_reuse
+        # itself failing) never created a container, so nothing to clean up yet.
+        temp_dir = Path(tempfile.mkdtemp(prefix="strix-claude-"))
+        server_task: asyncio.Task[None] | None = None
+        uv_server: uvicorn.Server | None = None
         try:
-            await session_manager.cleanup(args.run_name)
-        except Exception:  # noqa: BLE001
-            logger.exception("Sandbox cleanup failed for %s", args.run_name)
+            # ``session`` is the SDK's public wrapper; the docker container id lives
+            # on its inner Docker-specific session (same access pattern strix.runtime's
+            # own docker_client.py already uses for out-of-band container kills).
+            container_id = getattr(getattr(session._inner, "state", None), "container_id", None)
+            if not container_id:
+                raise RuntimeError("Could not resolve the sandbox container id")
 
-    style = "#22c55e" if returncode == 0 else "#eab308"
-    _print_panel(
-        console,
-        "Penetration test finished" if returncode == 0 else "Claude CLI exited non-zero",
-        f"Report: {report_path}",
-        style=style,
-    )
+            mcp_host = _docker_bridge_gateway()
+            mcp_port = _find_free_port(mcp_host)
+            token = secrets.token_urlsafe(32)
+
+            mcp_server = build_server(session, caido_client, report, enabled_plugins)
+            asgi_app = build_asgi_app(mcp_server, token)
+            uv_config = uvicorn.Config(
+                app=asgi_app, host=mcp_host, port=mcp_port, log_level="warning", lifespan="on"
+            )
+            uv_server = uvicorn.Server(uv_config)
+            server_task = asyncio.create_task(uv_server.serve())
+            for _ in range(100):
+                if uv_server.started:
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                raise RuntimeError("MCP HTTP server failed to start")
+
+            console.print("[dim]Staging claude CLI credentials into the sandbox...[/]")
+            _stage_claude_credentials(container_id)
+
+            mcp_url = f"http://{mcp_host}:{mcp_port}/mcp"
+            container_mcp_path = _stage_mcp_config(container_id, temp_dir, mcp_url, token)
+
+            system_prompt = build_system_prompt(
+                targets_info,
+                scan_mode=scan_mode,
+                instruction=getattr(args, "instruction", None),
+                report_file=str(report_path),
+                enabled_plugins=enabled_plugins,
+            )
+            initial_prompt = _build_initial_prompt(targets_info, scan_mode)
+            tool_names, _tools = resolve_tools(enabled_plugins)
+            allowed_tools = [f"mcp__{_MCP_SERVER_NAME}__{name}" for name in tool_names]
+
+            claude_args = [
+                "docker", "exec",
+                "-u", "pentester",
+                "-e", "CLAUDE_CODE_SKIP_TRUST_DIALOG=1",
+                "-i", container_id,
+                "claude",
+                "--mcp-config", container_mcp_path,
+                "--strict-mcp-config",
+                "--append-system-prompt", system_prompt,
+                "--allowedTools", *allowed_tools,
+                "--permission-mode", "bypassPermissions",
+                "--dangerously-skip-permissions",
+            ]
+
+            non_interactive = (
+                bool(getattr(args, "non_interactive", False)) or not sys.stdin.isatty()
+            )
+            if non_interactive:
+                claude_args += ["--print"]
+            claude_args += [initial_prompt]
+
+            console.print("[dim]Launching Claude CLI inside the sandbox as `pentester`...[/]\n")
+            # Piped (not inherited) so claude's own top-level messages — most
+            # importantly a hard failure like an expired OAuth session, which
+            # exits non-zero without raising a Python exception — stream to
+            # the console/dashboard log live instead of vanishing, and so the
+            # last line is available below to record *why* a failed scan
+            # failed instead of just that it did.
+            proc = await asyncio.create_subprocess_exec(
+                *claude_args,
+                env=os.environ.copy(),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            tail_lines: list[str] = []
+            assert proc.stdout is not None
+            async for raw_line in proc.stdout:
+                line = raw_line.decode(errors="replace").rstrip("\n")
+                console.print(line)
+                if line.strip():
+                    tail_lines.append(line.strip())
+                    tail_lines = tail_lines[-20:]
+            returncode = await proc.wait()
+            if returncode != 0:
+                scan_error = (
+                    tail_lines[-1] if tail_lines else f"Claude CLI exited with code {returncode}"
+                )
+                if returncode == 137:
+                    oom_note = _check_oom_killed(container_id)
+                    if oom_note:
+                        scan_error = oom_note
+            salvage_incomplete_report(report, history_record, "\n".join(tail_lines))
+        finally:
+            if uv_server is not None:
+                uv_server.should_exit = True
+            if server_task is not None:
+                try:
+                    await asyncio.wait_for(server_task, timeout=10)
+                except Exception:  # noqa: BLE001
+                    server_task.cancel()
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            if collector is not None and report_formats is not None:
+                try:
+                    pentest_report = report.finalize_collector()
+                    if pentest_report is not None:
+                        compliance = _resolve_compliance_frameworks(args)
+                        pentest_report.compliance_score = {
+                            k: v
+                            for k, v in pentest_report.compliance_score.items()
+                            if k in compliance
+                        }
+                        retest_of = getattr(args, "retest_of_run_id", None)
+                        if retest_of and history_record is not None:
+                            baseline = run_history.load(retest_of)
+                            if baseline is not None:
+                                comparison = run_history.compare_findings(
+                                    baseline.findings_detail, history_record.findings_detail
+                                )
+                                comparison["baseline_run_id"] = baseline.run_id
+                                pentest_report.retest_comparison = comparison
+                        _generate_reports(
+                            console, pentest_report, report_formats, run_dir / "reports"
+                        )
+                except Exception:
+                    logger.exception("Report export failed for %s", args.run_name)
+            try:
+                await session_manager.cleanup(args.run_name)
+            except Exception:
+                logger.exception("Sandbox cleanup failed for %s", args.run_name)
+    except Exception as exc:
+        scan_error = str(exc) or exc.__class__.__name__
+        logger.exception("Claude Code scan failed for %s", args.run_name)
+        _print_panel(console, "SCAN FAILED", scan_error, style="red")
+        returncode = 1
+    else:
+        style = "#22c55e" if returncode == 0 else "#eab308"
+        _print_panel(
+            console,
+            "Penetration test finished" if returncode == 0 else "Claude CLI exited non-zero",
+            f"Report: {report_path}",
+            style=style,
+        )
+    finally:
+        finish_scan_called = bool(history_record and history_record.finish_scan_called)
+        status, exit_reason = run_history.classify_exit_reason(
+            returncode, scan_error or "", finish_scan_called=finish_scan_called
+        )
+        _finalize_run_record(
+            run_dir,
+            status=status,
+            error=scan_error or (None if status == "completed" else exit_reason),
+        )
+        if history_record is not None:
+            history_record.finish(
+                status=status, exit_reason=exit_reason, report_path=str(report_path)
+            )
+            retest_of = getattr(args, "retest_of_run_id", None)
+            if retest_of:
+                baseline = run_history.load(retest_of)
+                if baseline is not None:
+                    comparison = run_history.compare_findings(
+                        baseline.findings_detail, history_record.findings_detail
+                    )
+                    run_history.print_retest_summary(console, baseline, history_record, comparison)
+
     return returncode

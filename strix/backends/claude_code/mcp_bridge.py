@@ -27,11 +27,13 @@ from starlette.applications import Starlette
 from starlette.responses import Response
 from starlette.routing import Mount
 
-from .reporting import ReportManager
+from strix.plugins.registry import PluginRegistry
 
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Receive, Scope, Send
+
+    from .reporting import ReportManager
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +125,11 @@ _SANDBOX_TOOLS: list[Tool] = [
 _REPORT_TOOLS: list[Tool] = [
     Tool(
         name="create_vulnerability_report",
-        description="Document a confirmed vulnerability with CVSS 3.1 scoring. Required for every finding.",
+        description=(
+            "Document a confirmed vulnerability with CVSS 3.1 scoring. Required for every finding. "
+            "Also feeds the SOC2/ISO27001 compliance-mapped report when --report-format/"
+            "--compliance were requested."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -145,6 +151,25 @@ _REPORT_TOOLS: list[Tool] = [
                 "availability": {"type": "string", "enum": ["N", "L", "H"]},
                 "endpoint": {"type": "string"},
                 "method": {"type": "string"},
+                "category": {
+                    "type": "string",
+                    "description": (
+                        "Vulnerability class, e.g. 'SQL Injection', 'XSS', 'IDOR'. "
+                        "Drives SOC2/ISO27001 control mapping."
+                    ),
+                },
+                "cwe_id": {"type": "string", "description": "e.g. 'CWE-89'."},
+                "cve_id": {
+                    "type": "string",
+                    "description": "e.g. 'CVE-2024-12345', if applicable.",
+                },
+                "discovered_by": {
+                    "type": "string",
+                    "description": (
+                        "Name of the plugin/tool that surfaced this finding, e.g. 'testssl', "
+                        "'dalfox', 'manual-testing'. Defaults to 'claude'."
+                    ),
+                },
             },
             "required": [
                 "title", "description", "impact", "target",
@@ -164,7 +189,10 @@ _REPORT_TOOLS: list[Tool] = [
                 "content": {"type": "string"},
                 "section": {
                     "type": "string",
-                    "enum": ["executive_summary", "findings", "reconnaissance", "methodology", "appendix"],
+                    "enum": [
+                        "executive_summary", "findings", "reconnaissance",
+                        "methodology", "appendix",
+                    ],
                 },
             },
             "required": ["content"],
@@ -186,7 +214,9 @@ _REPORT_TOOLS: list[Tool] = [
                 "technical_analysis": {"type": "string"},
                 "recommendations": {"type": "string"},
             },
-            "required": ["executive_summary", "methodology", "technical_analysis", "recommendations"],
+            "required": [
+                "executive_summary", "methodology", "technical_analysis", "recommendations",
+            ],
         },
     ),
 ]
@@ -194,7 +224,71 @@ _REPORT_TOOLS: list[Tool] = [
 ALL_TOOLS: list[Tool] = [*_SANDBOX_TOOLS, *_REPORT_TOOLS]
 
 
-async def _dispatch_sandbox_tool(
+def tool_call_summary(tool: str, args: dict[str, Any]) -> str:
+    """One-line human-readable description of a tool call, for the report
+    appendix and the run-history "last action" field."""
+    if tool == "terminal_execute":
+        return str(args.get("command", "")).strip()[:160]
+    if tool in ("file_view", "file_list"):
+        return f"{tool} {args.get('path', '')}"
+    if tool in ("proxy_list_requests", "proxy_view_request"):
+        return f"{tool} {args.get('host') or args.get('request_id') or ''}"
+    target = args.get("target") or args.get("host") or args.get("url") or ""
+    return f"{tool} {target}".strip()
+
+
+def resolve_tools(enabled_plugins: list[str] | None) -> tuple[tuple[str, ...], list[Tool]]:
+    """Return (all tool names, all Tool schemas) for this scan: core tools plus
+    whichever plugins were enabled via --plugins/--plugin-category/etc."""
+    if not enabled_plugins:
+        return TOOL_NAMES, ALL_TOOLS
+
+    if not PluginRegistry.all():
+        PluginRegistry.discover()
+    plugin_tools = PluginRegistry.get_tools(enabled_plugins)
+    plugin_names = tuple(t.name for t in plugin_tools)
+    return TOOL_NAMES + plugin_names, [*ALL_TOOLS, *plugin_tools]
+
+
+def tools_as_openai_functions(tools: list[Tool]) -> list[dict[str, Any]]:
+    """The same tool set as OpenAI function-calling schema — for connectors
+    that talk to an engine over ``/v1/chat/completions`` (see
+    ``strix.backends.local_llm``) instead of an MCP-speaking CLI."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description or "",
+                "parameters": tool.inputSchema or {"type": "object", "properties": {}},
+            },
+        }
+        for tool in tools
+    ]
+
+
+async def dispatch_plugin_tool(tool: str, args: dict[str, Any], session: Any) -> dict[str, Any]:
+    """Route a plugin-registered tool call through the same session.exec() path
+    core sandbox tools use, via the owning plugin's build_command()."""
+    plugin = PluginRegistry.owner_of(tool)
+    if plugin is None:
+        return {"error": f"unknown tool {tool!r}"}
+
+    try:
+        command = plugin.build_command(tool, args)
+    except NotImplementedError as exc:
+        return {"error": str(exc)}
+
+    timeout = float(args.get("timeout") or 300)
+    result = await session.exec(command, timeout=timeout, shell=True)
+    return {
+        "exit_code": result.exit_code,
+        "stdout": result.stdout.decode("utf-8", "replace")[:20000],
+        "stderr": result.stderr.decode("utf-8", "replace")[:5000],
+    }
+
+
+async def dispatch_sandbox_tool(
     tool: str, args: dict[str, Any], session: Any, caido_client: Any
 ) -> dict[str, Any]:
     if tool == "terminal_execute":
@@ -228,7 +322,9 @@ async def _dispatch_sandbox_tool(
             else f"ls -la -- {shlex.quote(path)}"
         )
         result = await session.exec(cmd, timeout=30, shell=True)
-        output = result.stdout.decode("utf-8", "replace") or result.stderr.decode("utf-8", "replace")
+        output = (
+            result.stdout.decode("utf-8", "replace") or result.stderr.decode("utf-8", "replace")
+        )
         return {"content": output[:20000]}
 
     if tool in ("proxy_list_requests", "proxy_view_request"):
@@ -271,17 +367,23 @@ async def _dispatch_sandbox_tool(
     return {"error": f"unknown tool {tool!r}"}
 
 
-def build_server(session: Any, caido_client: Any, report: ReportManager) -> Server:
+def build_server(
+    session: Any,
+    caido_client: Any,
+    report: ReportManager,
+    enabled_plugins: list[str] | None = None,
+) -> Server:
     """Build the low-level MCP server, wired directly to ``session``/``caido_client``.
 
     Runs in-process in the backend's own event loop (no subprocess, no IPC) —
     ``build_asgi_app`` is what makes it reachable from the container.
     """
     server: Server = Server("strix-claude-code")
+    tool_names, tools = resolve_tools(enabled_plugins)
 
     @server.list_tools()  # type: ignore[no-untyped-call, misc]
     async def list_tools() -> list[Tool]:
-        return ALL_TOOLS
+        return tools
 
     @server.call_tool()  # type: ignore[no-untyped-call, misc]
     async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
@@ -296,16 +398,21 @@ def build_server(session: Any, caido_client: Any, report: ReportManager) -> Serv
         if name == "finish_scan":
             return [TextContent(type="text", text=report.finish(arguments))]
 
-        if name not in TOOL_NAMES:
+        if name not in tool_names:
             return [TextContent(type="text", text=f"Error: unknown tool {name!r}")]
 
         try:
-            result = await _dispatch_sandbox_tool(name, arguments, session, caido_client)
-        except Exception as exc:  # noqa: BLE001
+            if name in TOOL_NAMES:
+                result = await dispatch_sandbox_tool(name, arguments, session, caido_client)
+            else:
+                result = await dispatch_plugin_tool(name, arguments, session)
+        except Exception as exc:
             logger.exception("Sandbox tool %s failed", name)
             return [TextContent(type="text", text=f"Error: {exc}")]
 
         if "error" in result:
+            summary = tool_call_summary(name, arguments)
+            report.record_tool_call(name, summary, result["error"], arguments)
             return [TextContent(type="text", text=f"Error: {result['error']}")]
 
         text = result.get("content")
@@ -317,6 +424,7 @@ def build_server(session: Any, caido_client: Any, report: ReportManager) -> Serv
                 text = f"exit_code={exit_code}\nstdout:\n{stdout}\nstderr:\n{stderr}"
         if text is None:
             text = json.dumps(result, indent=2)
+        report.record_tool_call(name, tool_call_summary(name, arguments), text or "", arguments)
         return [TextContent(type="text", text=text or "(empty)")]
 
     return server
@@ -348,5 +456,5 @@ def build_asgi_app(server: Server, token: str) -> Starlette:
         async with http_manager.run():
             yield
 
-    protected = _bearer_auth(http_manager.asgi_app, token)
+    protected = _bearer_auth(http_manager.handle_request, token)
     return Starlette(routes=[Mount("/mcp", app=protected)], lifespan=lifespan)

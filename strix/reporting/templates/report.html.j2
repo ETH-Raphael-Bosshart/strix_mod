@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Penetration Test Report — {{ report.target }}</title>
+<style>{{ css }}</style>
+</head>
+<body>
+
+<!-- COVER -->
+<div class="cover">
+  <div class="brand-row">
+    <span class="brand-mark">S</span>
+    <span>{{ company_name }}</span>
+  </div>
+
+  <div class="cover-main">
+    <div class="kicker">Confidential Security Assessment</div>
+    <h1>Penetration Test Report</h1>
+    <p class="target">{{ report.target }}</p>
+
+    <div class="risk-badge risk-{{ report.overall_risk_rating | lower }}">
+      <div class="risk-label">Overall Risk</div>
+      <div class="risk-value">{{ report.overall_risk_rating }}</div>
+    </div>
+
+    <div class="stat-row">
+      <div class="stat critical"><div class="n">{{ report.critical_count }}</div><div class="label">Critical</div></div>
+      <div class="stat high"><div class="n">{{ report.high_count }}</div><div class="label">High</div></div>
+      <div class="stat medium"><div class="n">{{ report.medium_count }}</div><div class="label">Medium</div></div>
+      <div class="stat low"><div class="n">{{ report.low_count }}</div><div class="label">Low</div></div>
+      <div class="stat info"><div class="n">{{ report.info_count }}</div><div class="label">Info</div></div>
+    </div>
+
+    <div class="classification">{{ report.classification }}</div>
+    <div class="frameworks">Frameworks: OWASP Testing Guide v4.2 &middot; PTES &middot; NIST SP 800-115</div>
+  </div>
+
+  <div class="cover-footer">
+    <div><div class="k">Target</div><div class="v">{{ report.target }}</div></div>
+    <div><div class="k">Report ID</div><div class="v">{{ report.id }}</div></div>
+    <div><div class="k">Generated</div><div class="v">{{ report.generated_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</div></div>
+    <div><div class="k">Methodology</div><div class="v">{{ report.methodology }}</div></div>
+  </div>
+</div>
+
+<!-- TABLE OF CONTENTS -->
+<section class="page-break">
+  <h2>Table of Contents</h2>
+  <div class="toc-list">
+    {% for entry in toc_sections %}
+    <a class="toc-entry{{ ' toc-sub' if entry|length > 2 and entry[2] else '' }}" href="#{{ entry[0] }}">
+      <span class="toc-title">{{ entry[1] }}</span>
+      <span class="toc-fill"></span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+
+<!-- EXECUTIVE SUMMARY -->
+<section id="sec-exec" class="page-break">
+  <h2>Executive Summary</h2>
+
+  <div class="risk-summary">
+    <span class="risk-pill {{ report.overall_risk_rating | lower }}">{{ report.overall_risk_rating }} risk</span>
+    <span class="risk-score-text">
+      Aggregate risk score <strong>{{ report.risk_score | round(0, 'floor') | int }}/100</strong>,
+      derived from {{ report.total_findings }} finding(s) identified during this assessment.
+    </span>
+  </div>
+
+  <div class="kpi-row">
+    <div class="kpi-card total"><div class="kpi-n">{{ report.total_findings }}</div><div class="kpi-label">Total Findings</div></div>
+    <div class="kpi-card critical"><div class="kpi-n">{{ report.critical_count }}</div><div class="kpi-label">Critical</div></div>
+    <div class="kpi-card high"><div class="kpi-n">{{ report.high_count }}</div><div class="kpi-label">High</div></div>
+    <div class="kpi-card medium"><div class="kpi-n">{{ report.medium_count }}</div><div class="kpi-label">Medium</div></div>
+    <div class="kpi-card low"><div class="kpi-n">{{ report.low_count }}</div><div class="kpi-label">Low</div></div>
+    <div class="kpi-card info"><div class="kpi-n">{{ report.info_count }}</div><div class="kpi-label">Info</div></div>
+  </div>
+
+  <p>
+    This penetration test assessed <strong>{{ report.target }}</strong>, following
+    {{ report.methodology }}.
+  </p>
+  {% if report.start_date and report.end_date %}
+  <p>Testing window: {{ report.start_date.strftime("%Y-%m-%d") }} – {{ report.end_date.strftime("%Y-%m-%d") }}.</p>
+  {% endif %}
+</section>
+
+{% if compliance_scores %}
+<!-- COMPLIANCE OVERVIEW -->
+<section id="sec-compliance" class="page-break">
+  <h2>Compliance Overview</h2>
+  <div class="progress-group">
+    {% for framework, score in compliance_scores.items() %}
+    <div class="progress-row">
+      <div class="progress-label">
+        <strong>{{ framework }}</strong>
+        <span>{{ "%.1f"|format(score) }}%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill {{ 'soc2' if framework == 'SOC2' else 'iso27001' }}" style="width:{{ score }}%"></div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="progress-caveat">
+    Heuristic keyword-based mapping of findings to controls — a starting point for audit prep,
+    not a certified compliance assessment.
+  </p>
+</section>
+{% endif %}
+
+<!-- SCOPE -->
+<section id="sec-scope" class="page-break">
+  <h2>Scope &amp; Methodology</h2>
+  {% if report.in_scope %}
+  <h3>In Scope</h3>
+  <ul>
+    {% for item in report.in_scope %}<li>{{ item }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  <h3>Methodology</h3>
+  <p>{{ report.methodology }}</p>
+  <p>Standards referenced: {{ report.standards | join(", ") }}</p>
+</section>
+
+<!-- FINDINGS -->
+<section id="sec-findings" class="page-break">
+  <h2>Detailed Findings</h2>
+
+  {% for severity, findings_list in findings_by_severity.items() %}
+  {% if findings_list %}
+  <div id="sec-findings-{{ severity | lower }}" class="severity-group">
+    <h3 class="severity-group-heading {{ severity | lower }}">{{ severity }} ({{ findings_list | length }})</h3>
+
+    {% for finding in findings_list %}
+    <div class="finding {{ finding.severity.value | lower }}">
+      <div class="finding-header">
+        <div>
+          <div class="finding-id">{{ finding.id }}</div>
+          <div class="finding-title">{{ finding.title }}</div>
+        </div>
+        <div class="finding-badges">
+          <span class="badge {{ finding.severity.value | lower }}">{{ finding.severity.value }}</span>
+          <span class="badge outline">CVSS {{ finding.cvss.score }}</span>
+          {% if finding.cwe_id %}<span class="badge outline">{{ finding.cwe_id }}</span>{% endif %}
+        </div>
+      </div>
+
+      <div class="field-grid">
+        <div><span class="k">Target:</span> {{ finding.target or "N/A" }}</div>
+        <div><span class="k">Endpoint:</span> {{ finding.endpoint or "N/A" }}</div>
+        <div><span class="k">CVE:</span> {{ finding.cve_id or "N/A" }}</div>
+        <div><span class="k">CVSS Vector:</span> {{ finding.cvss.vector or "N/A" }}</div>
+        <div><span class="k">Discovered by:</span> {{ finding.discovered_by }}</div>
+        <div><span class="k">Status:</span> {{ finding.status.value }}</div>
+      </div>
+
+      <h5>Description</h5>
+      <p>{{ finding.description }}</p>
+
+      {% if finding.impact %}
+      <h5>Impact</h5>
+      <p>{{ finding.impact }}</p>
+      {% endif %}
+
+      {% if finding.technical_analysis %}
+      <h5>Technical Analysis</h5>
+      <p>{{ finding.technical_analysis }}</p>
+      {% endif %}
+
+      {% if finding.poc_description or finding.poc_code %}
+      <div class="poc-box">
+        <h5>Proof of Concept</h5>
+        {% if finding.poc_description %}<p>{{ finding.poc_description }}</p>{% endif %}
+        {% if finding.poc_code %}{{ finding.poc_code | highlight_code | safe }}{% endif %}
+      </div>
+      {% endif %}
+
+      {% if finding.evidence %}
+      <div class="evidence-box">
+        <h5>Evidence</h5>
+        {% for ev in finding.evidence %}
+        <p style="font-size:0.85rem;color:var(--muted)">{{ ev.type }} — {{ ev.caption }}</p>
+        {% if ev.type == "screenshot" %}
+        <img src="data:image/png;base64,{{ ev.data }}" style="max-width:100%;border-radius:0.4rem" alt="Evidence">
+        {% else %}
+        {{ ev.data[:800] | highlight_code | safe }}
+        {% if ev.data | length > 800 %}<p style="color:var(--muted);font-size:0.78rem">… truncated</p>{% endif %}
+        {% endif %}
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <div class="remediation-box">
+        <h5>Remediation</h5>
+        <p>{{ finding.remediation.summary }}</p>
+        {% if finding.remediation.steps %}
+        <ol>{% for step in finding.remediation.steps %}<li>{{ step }}</li>{% endfor %}</ol>
+        {% endif %}
+      </div>
+
+      {% if finding.compliance_mappings %}
+      <div class="compliance-box">
+        <h5>Compliance Impact</h5>
+        {% for mapping in finding.compliance_mappings %}
+        <p style="font-size:0.85rem">
+          <span class="control-tag">{{ mapping.control_id }}</span>
+          {{ mapping.control_name }} ({{ mapping.framework.value }})
+        </p>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% endfor %}
+
+  {% if not report.findings %}
+  <p>No findings were recorded during this assessment.</p>
+  {% endif %}
+</section>
+
+{% if report.phases %}
+<!-- TIMELINE -->
+<section id="sec-timeline" class="page-break">
+  <h2>Scan Timeline</h2>
+  {% for phase in report.phases %}
+  <div class="phase-row">
+    <div class="phase-dot {{ phase.status | lower }}">
+      {% if phase.status == "Completed" %}✓{% elif phase.status == "Running" %}●{% else %}○{% endif %}
+    </div>
+    <div style="flex:1">
+      <div class="phase-name">{{ phase.name }}</div>
+      <div class="phase-plugins">{{ phase.plugins_used | join(", ") }}</div>
+    </div>
+    <div style="font-size:0.85rem;color:var(--muted)">
+      {% if phase.started_at %}{{ phase.started_at.strftime("%H:%M") }}{% endif %}
+      {% if phase.completed_at %} → {{ phase.completed_at.strftime("%H:%M") }}{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if report.retest_comparison %}
+<!-- RETEST COMPARISON -->
+<section id="sec-retest" class="page-break">
+  <h2>Retest Comparison</h2>
+  <p style="color:var(--muted);font-size:0.85rem">
+    Baseline run: {{ report.retest_comparison.get('baseline_run_id', 'N/A') }}
+  </p>
+
+  <div class="retest-summary">
+    <div class="retest-stat fixed">
+      <div class="n">{{ report.retest_comparison.get('fixed', []) | length }}</div>
+      <div class="label">Fixed</div>
+    </div>
+    <div class="retest-stat persisting">
+      <div class="n">{{ report.retest_comparison.get('persisting', []) | length }}</div>
+      <div class="label">Persisting</div>
+    </div>
+    <div class="retest-stat new">
+      <div class="n">{{ report.retest_comparison.get('new', []) | length }}</div>
+      <div class="label">New</div>
+    </div>
+  </div>
+
+  {% for label, key in [("Fixed", "fixed"), ("Still Present", "persisting"), ("Newly Found", "new")] %}
+  {% if report.retest_comparison.get(key) %}
+  <h4>{{ label }}</h4>
+  <ul class="retest-list">
+    {% for f in report.retest_comparison[key] %}
+    <li><span class="rl-title">{{ f.get('title', '') }}</span><span class="rl-sev">{{ f.get('severity', '') }}</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% endfor %}
+</section>
+{% endif %}
+
+<!-- APPENDIX -->
+<section id="sec-appendix" class="page-break">
+  <h2>Appendix</h2>
+
+  {% if report.scan_config %}
+  <div class="appendix-block">
+    <h3>Scan Configuration</h3>
+    <div class="config-grid">
+      {% for k, v in report.scan_config.items() %}
+      <div class="k">{{ k }}</div><div class="v">{{ v }}</div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="appendix-block">
+    <h3>Risk Rating Methodology</h3>
+    <p>Risk ratings are derived from CVSS 3.1 base scores, weighted and aggregated across all findings.</p>
+  </div>
+
+  <div class="appendix-block">
+    <h3>Compliance Frameworks</h3>
+    <p>Findings are mapped to SOC2 Trust Services Criteria and ISO/IEC 27001:2022 Annex A controls
+       by keyword match against each finding's category, CWE, title, and description.</p>
+  </div>
+
+  {% if report.raw_tool_output %}
+  <div class="appendix-block">
+    <h3>Raw Tool Output</h3>
+    {% for call in report.raw_tool_output %}
+    <details class="raw-output">
+      <summary>{{ call.tool }} — {{ call.summary }} <span class="raw-meta">{{ call.timestamp.strftime("%Y-%m-%d %H:%M:%S") }}</span></summary>
+      {{ call.output | highlight_code(call.tool) | safe }}
+    </details>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <div class="footer-note">
+    <p>Report ID: {{ report.id }}</p>
+    <p>Generated by {{ company_name }}</p>
+    <p>This report contains confidential security information. Distribution is restricted.</p>
+  </div>
+</section>
+
+</body>
+</html>

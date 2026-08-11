@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -47,6 +48,47 @@ def _positive_int(value: str) -> int:
     if parsed <= 0:
         raise argparse.ArgumentTypeError("must be an integer greater than 0")
     return parsed
+
+
+_URL_RE = re.compile(r"https?://[^\s,;\"']+")
+# Rough "looks like a domain" fallback for a --plan description with no
+# scheme, e.g. "test mybank.com thoroughly" — deliberately conservative
+# (requires a real-looking TLD) since a false match here would silently
+# scan the wrong thing.
+_DOMAIN_RE = re.compile(r"\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\b", re.IGNORECASE)
+_DOMAIN_STOPWORDS = {"e.g", "i.e", "etc"}
+
+
+def extract_target_from_text(text: str) -> str | None:
+    """Pull a URL (or bare domain) out of a free-text ``--plan`` description.
+
+    Used only when the description carries no separate ``-t/--target`` —
+    the whole point is letting ``strix --plan "test https://example.com, "
+    "focus on auth"`` work without repeating the target twice. Returns
+    ``None`` when nothing URL/domain-shaped is found — there's no LLM in
+    the loop yet at CLI-parse time to interpret pure natural language like
+    "test my banking app" into an actual target, so that case is left to
+    the caller to reject with an actionable error rather than guessing.
+    """
+    url_match = _URL_RE.search(text)
+    if url_match:
+        return url_match.group(0).rstrip(").,;!?")
+    for raw_candidate in _DOMAIN_RE.findall(text):
+        candidate = str(raw_candidate)
+        if candidate.lower() not in _DOMAIN_STOPWORDS:
+            return candidate
+    return None
+
+
+def _compliance_frameworks(value: str) -> list[str]:
+    valid = {"SOC2", "ISO27001"}
+    frameworks = [f.strip().upper() for f in value.split(",") if f.strip()]
+    unknown = [f for f in frameworks if f not in valid]
+    if unknown:
+        raise argparse.ArgumentTypeError(
+            f"unknown framework(s): {', '.join(unknown)} (choices: SOC2, ISO27001)"
+        )
+    return frameworks
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -129,6 +171,15 @@ Examples:
         metavar="PATH",
         help="Path to a file containing targets, one per non-empty, non-comment line. "
         "Can be specified multiple times and combined with --target.",
+    )
+    parser.add_argument(
+        "--workspace-mount",
+        type=str,
+        metavar="DIR",
+        help="Local directory to mount into the sandbox as the agent's working directory, "
+        "without making it an authorized target itself (e.g. a whitebox checkout that "
+        "corresponds to a --target URL). Combine with --instruction to say what to do "
+        "with it. Still requires -t/--target or --target-list.",
     )
     parser.add_argument(
         "--instruction",
@@ -239,19 +290,291 @@ Examples:
     )
 
     parser.add_argument(
+        "--run-name",
+        dest="requested_run_name",
+        type=str,
+        metavar="NAME",
+        help=(
+            "Use this exact name for a fresh run's directory (./strix_runs/NAME) instead of "
+            "an auto-generated one. Fails if that directory already exists. Ignored with "
+            "--resume (which always reuses the resumed run's own name)."
+        ),
+    )
+
+    parser.add_argument(
         "--backend",
         type=str,
-        choices=["agent-graph", "claude-code"],
+        choices=["agent-graph", "claude-code", "codex", "local-llm"],
         default="agent-graph",
         help=(
             "Agent engine to run the scan with. 'agent-graph' (default) is Strix's normal "
             "multi-agent LLM-API engine (needs STRIX_LLM). 'claude-code' launches the local "
             "'claude' CLI as the pentesting agent instead, authenticated via its own login — "
-            "no LLM API key needed. See: strix --backend claude-code --help"
+            "no LLM API key needed. 'codex' does the same with the local 'codex' CLI "
+            "(npm i -g @openai/codex; then `codex login`) instead. 'local-llm' runs fully "
+            "offline against a self-hosted model (Ollama/llama.cpp/vLLM/TabbyAPI) — no CLI "
+            "login, no API key; see --list-local-models and --model. "
+            "See: strix --backend claude-code --help"
+        ),
+    )
+    parser.add_argument(
+        "--model",
+        dest="local_llm_model",
+        type=str,
+        metavar="NAME",
+        help=(
+            "Which installed/loaded model to use with --backend local-llm (e.g. "
+            "'qwen2.5:32b'). Omit to auto-select the largest model that fits the "
+            "detected VRAM — see --list-local-models."
+        ),
+    )
+    parser.add_argument(
+        "--list-local-models",
+        action="store_true",
+        help=(
+            "Discover GPUs, running inference services (Ollama/llama.cpp/vLLM/TabbyAPI), and "
+            "their models; print a table of what's available, its estimated VRAM use, whether "
+            "it fits, and whether it's a Strix-recommended pick (⭐); then exit. No target "
+            "needed."
+        ),
+    )
+    parser.add_argument(
+        "--remote-host",
+        type=str,
+        metavar="HOST",
+        help=(
+            "Use a single remote inference worker (e.g. a home PC's GPU, reached over "
+            "Tailscale/WireGuard) for --backend local-llm, instead of GPUs/services on this "
+            "machine. Quick one-off alternative to configuring local_llm.workers in "
+            "~/.strix/config.yaml — skips that file entirely when set. "
+            "Combine with --remote-port/--remote-type/--remote-auth."
+        ),
+    )
+    parser.add_argument(
+        "--remote-port",
+        type=int,
+        default=11434,
+        metavar="PORT",
+        help="Port of the --remote-host worker (default: 11434, Ollama's default).",
+    )
+    parser.add_argument(
+        "--remote-type",
+        type=str,
+        choices=["ollama", "llamacpp", "vllm", "tabbyapi"],
+        default="ollama",
+        help="Engine type of the --remote-host worker (default: ollama).",
+    )
+    parser.add_argument(
+        "--remote-auth",
+        type=str,
+        metavar="TOKEN",
+        help=(
+            "Bearer token for the --remote-host worker, if it requires one. Required (or an "
+            "explicit override) for any non-localhost host — see --backend local-llm --help."
+        ),
+    )
+
+    parser.add_argument(
+        "--plugins",
+        type=str,
+        metavar="NAME,NAME,...",
+        help=(
+            "Comma-separated plugin names to enable (claude-code/codex/local-llm backends "
+            "only). See `strix --list-plugins` for available names."
+        ),
+    )
+    parser.add_argument(
+        "--plugin-category",
+        type=str,
+        metavar="CATEGORY,CATEGORY,...",
+        help="Comma-separated plugin categories to enable (recon,web,cloud,exploit,ad,traffic).",
+    )
+    parser.add_argument(
+        "--traffic-audit",
+        action="store_true",
+        help="Shortcut: enable all traffic-security plugins (testssl, sslyze, securityheaders, "
+        "dns_exfil, mitmproxy, network_ingress).",
+    )
+    parser.add_argument(
+        "--tls-only",
+        action="store_true",
+        help="Shortcut: enable only testssl + sslyze.",
+    )
+    parser.add_argument(
+        "--list-plugins",
+        action="store_true",
+        help="List all available plugins (name, category, version) and exit.",
+    )
+    parser.add_argument(
+        "--plan",
+        nargs="?",
+        const=True,
+        default=False,
+        metavar="DESCRIPTION",
+        help=(
+            "Run auto-discovery first, show what was found, ask targeted scope questions, "
+            "then propose a plugin plan before scanning (claude-code/codex/local-llm; implies "
+            "--backend claude-code if none was given). Optionally takes a free-text "
+            'description instead of a bare flag, e.g. --plan "test https://example.com, '
+            'focus on auth" — a URL/domain found in it becomes the target (skipped if '
+            "-t/--target is also given); the full text always becomes --instruction."
+        ),
+    )
+    parser.add_argument(
+        "--report-format",
+        type=str,
+        choices=["html", "pdf", "json", "all"],
+        default=None,
+        help=(
+            "Generate a structured, SOC2/ISO27001-mapped report in this format in addition to "
+            "the markdown report (claude-code/codex/local-llm backends only). "
+            "'all' generates html+pdf+json."
+        ),
+    )
+    parser.add_argument(
+        "--compliance",
+        type=_compliance_frameworks,
+        metavar="SOC2,ISO27001",
+        default=None,
+        help=(
+            "Comma-separated compliance frameworks to include in --report-format exports "
+            "(default: both SOC2 and ISO27001)."
+        ),
+    )
+
+    parser.add_argument(
+        "--runs",
+        action="store_true",
+        help=(
+            "List past claude-code/codex backend runs (from ~/.strix/runs/) and exit. "
+            "Combine with -t/--target to filter by target substring, or --failed to show "
+            "only failed/interrupted runs."
+        ),
+    )
+    parser.add_argument(
+        "--failed",
+        action="store_true",
+        help="With --runs, show only failed/interrupted runs.",
+    )
+    parser.add_argument(
+        "--continue",
+        dest="continue_run_id",
+        type=str,
+        metavar="RUN_ID",
+        help=(
+            "Continue an interrupted/failed claude-code/codex run by id, with the same "
+            "backend it originally ran with. Re-launches a fresh scan against the same "
+            "target with an auto-built continuation prompt describing what was already "
+            "done and which findings already exist, so nothing is re-scanned."
+        ),
+    )
+    parser.add_argument(
+        "--continue-last",
+        action="store_true",
+        help="Like --continue, but picks the most recent interrupted/failed run.",
+    )
+    parser.add_argument(
+        "--retest",
+        dest="retest_run_id",
+        type=str,
+        metavar="RUN_ID",
+        help=(
+            "Re-run a completed claude-code/codex scan (with the same backend it "
+            "originally ran with) using the same target/scan-mode/plugins. "
+            "After it finishes, findings are automatically compared against the original "
+            "run (fixed / persisting / new) and the comparison is printed and, with "
+            "--report-format, added as a report section."
         ),
     )
 
     args = parser.parse_args()
+
+    if args.plan and args.backend == "agent-graph":
+        args.backend = "claude-code"
+
+    if isinstance(args.plan, str):
+        plan_text = args.plan
+        if not args.target and not args.target_list:
+            extracted = extract_target_from_text(plan_text)
+            if extracted is None:
+                parser.error(
+                    f"--plan {plan_text!r} has no URL/domain in it, and no -t/--target was "
+                    'given. Include a target in the description (e.g. --plan "test '
+                    'https://example.com") or pass -t/--target explicitly.'
+                )
+            args.target = [extracted]
+        # The full description is useful context either way — even when
+        # -t/--target was given separately and intent-parsing was skipped
+        # for the target itself, per "skip parsing the target, not the text".
+        args.instruction = f"{plan_text}\n\n{args.instruction}" if args.instruction else plan_text
+        args.plan = True
+
+    if args.list_plugins:
+        from strix.plugins.registry import PluginRegistry
+
+        PluginRegistry.discover()
+        for plugin_name, plugin in sorted(PluginRegistry.all().items()):
+            print(f"{plugin_name:20} {plugin.category:10} {plugin.version}")  # noqa: T201
+        sys.exit(0)
+
+    if args.list_local_models:
+        from rich.console import Console
+
+        from strix.backends.local_llm.discovery import run_discovery
+        from strix.backends.local_llm.model_registry import print_model_table
+
+        print_model_table(Console(), run_discovery())
+        sys.exit(0)
+
+    if args.runs:
+        from strix.backends.claude_code import run_history
+
+        target_filter = args.target[0] if args.target else None
+        run_history.print_runs_report(target_filter=target_filter, failed_only=args.failed)
+        sys.exit(0)
+
+    if (args.continue_run_id or args.continue_last) and args.retest_run_id:
+        parser.error("Cannot combine --continue/--continue-last with --retest.")
+
+    if args.continue_run_id or args.continue_last:
+        from strix.backends.claude_code import run_history
+
+        record = (
+            run_history.get_last(statuses=("interrupted", "failed"))
+            if args.continue_last
+            else run_history.load(args.continue_run_id)
+        )
+        if record is None:
+            parser.error(
+                "--continue-last: no interrupted/failed run found."
+                if args.continue_last
+                else f"--continue {args.continue_run_id}: no such run."
+            )
+        args.backend = record.backend
+        # record.target is the display string backend.py joined multi-target scans
+        # into ("a.com, b.com") — reused as-is here, so a continued/retested
+        # multi-target run is treated as one target string, not split back apart.
+        args.target = [record.target]
+        args.scan_mode = record.scan_mode
+        if record.plugins:
+            args.plugins = ",".join(record.plugins)
+        args.instruction = run_history.build_continuation_prompt(record)
+        args.instruction_file = None
+        args.retest_of_run_id = None
+    elif args.retest_run_id:
+        from strix.backends.claude_code import run_history
+
+        record = run_history.load(args.retest_run_id)
+        if record is None:
+            parser.error(f"--retest {args.retest_run_id}: no such run.")
+        args.backend = record.backend
+        args.target = [record.target]
+        args.scan_mode = record.scan_mode
+        if record.plugins:
+            args.plugins = ",".join(record.plugins)
+        args.retest_of_run_id = record.run_id
+    else:
+        args.retest_of_run_id = None
     # Startup-resolved state lives alongside the parsed flags. The full schema
     # is established here so downstream code reads attributes directly.
     args.needs_setup = False
@@ -294,9 +617,9 @@ Examples:
                 "--resume picks up where the prior run left off, including the "
                 "original target list."
             )
-        if args.backend == "claude-code":
+        if args.backend in ("claude-code", "codex", "local-llm"):
             parser.error(
-                "--resume is not supported with --backend claude-code: that run history is "
+                f"--resume is not supported with --backend {args.backend}: that run history is "
                 "agent-graph-specific. Start a fresh scan instead."
             )
         _load_resume_state(args, parser)
@@ -320,6 +643,9 @@ Examples:
             # before the scan starts.
             args.needs_setup = True
             return args
+
+        if args.workspace_mount and not Path(args.workspace_mount).expanduser().is_dir():
+            parser.error(f"--workspace-mount {args.workspace_mount}: not a directory")
 
         try:
             build_targets_info(args)

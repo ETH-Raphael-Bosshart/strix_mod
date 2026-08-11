@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from strix.config import Settings, codex, load_settings
-from strix.core.paths import run_dir_for
+from strix.core.paths import run_dir_for, run_record_path
 from strix.interface.utils import (
     assign_workspace_subdirs,
     clone_repository,
@@ -167,10 +167,25 @@ def prepare_run(args: argparse.Namespace) -> None:
     user has supplied a target via ``/target``). Mutates *args* in place and
     raises :class:`ValueError` on any preparation failure.
     """
-    args.run_name = args.resume or generate_run_name(args.targets_info)
-
+    requested_run_name = getattr(args, "requested_run_name", None)
     if args.resume:
+        args.run_name = args.resume
         return
+
+    if requested_run_name:
+        # Check for an actual run record, not bare directory existence: the
+        # dashboard pre-creates ``strix_runs/<run_name>/.dashboard/`` to hold
+        # its own launch metadata/log *before* invoking this CLI with
+        # ``--run-name``, which would make a plain ``.exists()`` check always
+        # fail for every dashboard-launched scan.
+        if run_record_path(run_dir_for(requested_run_name)).is_file():
+            raise ValueError(
+                f"--run-name {requested_run_name!r} already exists under ./strix_runs/. "
+                "Pick a different name, or use --resume to continue that run."
+            )
+        args.run_name = requested_run_name
+    else:
+        args.run_name = generate_run_name(args.targets_info)
 
     for target_info in args.targets_info:
         if target_info["type"] == "repository":

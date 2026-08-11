@@ -1,0 +1,16 @@
+# Dark "ops console" theme for the Strix dashboard (strix/dashboard/app.py).
+# Sets Streamlit's native widget colors (radio/checkbox/slider accents,
+# progress bar fill, links, primary buttons) so they match the CSS injected
+# by strix/dashboard/theme.py instead of fighting it via !important overrides
+# on BaseWeb's SVG-based controls.
+
+[theme]
+base = "dark"
+primaryColor = "#39ff9d"
+backgroundColor = "#05080c"
+secondaryBackgroundColor = "#0d141d"
+textColor = "#d7e6ee"
+font = "monospace"
+
+[browser]
+gatherUsageStats = false

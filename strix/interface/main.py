@@ -441,15 +441,19 @@ def main() -> None:
     check_docker_installed()
     pull_docker_image()
 
-    # The Claude Code backend is a fully separate path: it needs the sandbox
-    # (hence the Docker checks above) but none of the agent-graph machinery
-    # below — no LLM warm-up/STRIX_LLM, no ReportState/telemetry, no TUI.
-    # Claude's own CLI (interactive or --print) IS the interface.
-    if getattr(args, "backend", "agent-graph") == "claude-code":
+    # The Claude Code / Codex / LocalLLM backends are fully separate paths:
+    # they need the sandbox (hence the Docker checks above) but none of the
+    # agent-graph machinery below — no LLM warm-up/STRIX_LLM, no
+    # ReportState/telemetry, no TUI. For claude-code/codex, that CLI itself
+    # (interactive or --print/exec) IS the interface; local-llm drives its
+    # own minimal agent loop directly against a local inference service
+    # instead of shelling out to a CLI at all.
+    native_backend = getattr(args, "backend", "agent-graph")
+    if native_backend in ("claude-code", "codex", "local-llm"):
         if args.needs_setup:
             _print_error_panel(
                 "TARGET REQUIRED",
-                "strix --backend claude-code requires -t/--target or --target-list "
+                f"strix --backend {native_backend} requires -t/--target or --target-list "
                 "(the interactive setup TUI is agent-graph only).",
             )
             sys.exit(1)
@@ -459,9 +463,19 @@ def main() -> None:
             _print_error_panel("SCAN PREPARATION FAILED", str(e))
             sys.exit(1)
 
-        from strix.backends.claude_code import run_claude_code_scan
+        if native_backend == "codex":
+            from strix.backends.codex import run_codex_scan as run_native_scan
+        elif native_backend == "local-llm":
+            from strix.backends.local_llm import run_local_llm_scan as run_native_scan
+        else:
+            from strix.backends.claude_code import run_claude_code_scan as run_native_scan
 
-        exit_code = asyncio.run(run_claude_code_scan(args))
+        if getattr(args, "plan", False):
+            from strix.planner.cli_flow import run_plan_flow
+
+            exit_code = asyncio.run(run_plan_flow(args, run_native_scan))
+        else:
+            exit_code = asyncio.run(run_native_scan(args))
         sys.exit(exit_code)
 
     # In setup mode the TUI collects the target, then runs prepare_run(),

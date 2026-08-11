@@ -1,0 +1,161 @@
+/* Strix audit report — self-contained styling, no external CDN/font requests
+   (an audit artifact should render identically offline, years from now). */
+
+:root {
+  --critical: #dc2626;
+  --high: #ea580c;
+  --medium: #ca8a04;
+  --low: #16a34a;
+  --info: #6b7280;
+  --ink: #111827;
+  --muted: #6b7280;
+  --border: #e5e7eb;
+  --bg-soft: #f9fafb;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  color: var(--ink);
+  line-height: 1.5;
+  background: #fff;
+}
+
+section { padding: 3rem 4rem; }
+
+h1, h2, h3, h4, h5 { margin: 0 0 0.75rem; font-weight: 700; }
+h2 { font-size: 1.75rem; border-bottom: 2px solid var(--border); padding-bottom: 0.5rem; margin-bottom: 1.5rem; }
+h3 { font-size: 1.3rem; }
+p { margin: 0 0 0.75rem; color: #374151; }
+
+.page-break { page-break-before: always; }
+@media print {
+  .page-break { page-break-before: always; }
+}
+@page { size: A4; margin: 2cm; }
+
+/* Cover page */
+.cover {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 3rem;
+}
+.cover h1 { font-size: 2.75rem; margin-bottom: 0.5rem; }
+.cover .target { font-size: 1.4rem; color: var(--muted); margin-bottom: 2rem; }
+.risk-badge {
+  width: 14rem; height: 14rem; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 2.25rem; font-weight: 800; text-transform: uppercase;
+  margin-bottom: 2rem;
+}
+.risk-critical { background: radial-gradient(circle at 30% 30%, var(--critical), #7f1d1d); }
+.risk-high { background: radial-gradient(circle at 30% 30%, var(--high), #7c2d12); }
+.risk-medium { background: radial-gradient(circle at 30% 30%, var(--medium), #713f12); }
+.risk-low { background: radial-gradient(circle at 30% 30%, var(--low), #14532d); }
+
+.stat-row { display: flex; gap: 2.5rem; margin-bottom: 2rem; }
+.stat { text-align: center; }
+.stat .n { font-size: 2rem; font-weight: 800; }
+.stat .label { font-size: 0.8rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.stat.critical .n { color: var(--critical); }
+.stat.high .n { color: var(--high); }
+.stat.medium .n { color: var(--medium); }
+.stat.low .n { color: var(--low); }
+.stat.info .n { color: var(--info); }
+
+.cover .meta { color: var(--muted); font-size: 0.9rem; }
+.cover .meta p { margin: 0.15rem 0; }
+
+/* Score cards */
+.score-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: 2rem; }
+.score-card { background: var(--bg-soft); border-radius: 0.75rem; padding: 1.5rem; }
+.score-card .value { font-size: 2.5rem; font-weight: 800; }
+.score-card.soc2 .value { color: #2563eb; }
+.score-card.iso .value { color: #16a34a; }
+.score-card .caveat { font-size: 0.75rem; color: var(--muted); margin-top: 0.5rem; }
+
+.risk-pill {
+  display: inline-block; padding: 0.4rem 1rem; border-radius: 999px;
+  color: #fff; font-weight: 700;
+}
+.risk-pill.critical { background: var(--critical); }
+.risk-pill.high { background: var(--high); }
+.risk-pill.medium { background: var(--medium); }
+.risk-pill.low { background: var(--low); }
+
+/* Findings */
+.severity-group h3.critical { color: var(--critical); }
+.severity-group h3.high { color: var(--high); }
+.severity-group h3.medium { color: var(--medium); }
+.severity-group h3.low { color: var(--low); }
+.severity-group h3.informational { color: var(--info); }
+
+.finding {
+  border: 1px solid var(--border);
+  border-left-width: 5px;
+  border-radius: 0.5rem;
+  padding: 1.5rem;
+  margin-bottom: 1.25rem;
+}
+.finding.critical { border-left-color: var(--critical); }
+.finding.high { border-left-color: var(--high); }
+.finding.medium { border-left-color: var(--medium); }
+.finding.low { border-left-color: var(--low); }
+.finding.informational { border-left-color: var(--info); }
+
+.finding-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 1rem; }
+.finding-id { font-family: ui-monospace, monospace; font-size: 0.8rem; color: var(--muted); }
+.finding-title { font-size: 1.15rem; font-weight: 700; margin: 0.15rem 0 0; }
+
+.badge {
+  display: inline-block; padding: 0.25rem 0.75rem; border-radius: 999px;
+  font-size: 0.8rem; font-weight: 700; color: #fff; white-space: nowrap;
+}
+.badge.critical { background: var(--critical); }
+.badge.high { background: var(--high); }
+.badge.medium { background: var(--medium); }
+.badge.low { background: var(--low); }
+.badge.informational { background: var(--info); }
+
+.field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 1.5rem; font-size: 0.9rem; margin-bottom: 1rem; }
+.field-grid .k { color: var(--muted); }
+
+.finding h5 { font-size: 0.95rem; color: #374151; margin-bottom: 0.35rem; }
+.finding pre {
+  background: #111827; color: #86efac; padding: 1rem; border-radius: 0.4rem;
+  overflow-x: auto; font-size: 0.82rem; white-space: pre-wrap; word-break: break-word;
+}
+.poc-box, .remediation-box, .compliance-box { border-radius: 0.5rem; padding: 1rem; margin-bottom: 1rem; }
+.poc-box { background: var(--bg-soft); }
+.remediation-box { background: #f0fdf4; }
+.remediation-box h5 { color: #166534; }
+.remediation-box p, .remediation-box li { color: #15803d; }
+.compliance-box { border-top: 1px solid var(--border); border-radius: 0; padding-top: 1rem; margin-bottom: 0; }
+.control-tag {
+  font-family: ui-monospace, monospace; background: var(--bg-soft);
+  padding: 0.1rem 0.5rem; border-radius: 0.25rem; margin-right: 0.4rem;
+}
+
+/* Timeline */
+.phase-row {
+  display: flex; align-items: center; gap: 1rem;
+  background: var(--bg-soft); border-radius: 0.5rem; padding: 1rem; margin-bottom: 0.75rem;
+}
+.phase-dot {
+  width: 1.75rem; height: 1.75rem; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700;
+}
+.phase-dot.completed { background: var(--low); }
+.phase-dot.running { background: #2563eb; }
+.phase-dot.pending { background: #9ca3af; }
+.phase-name { font-weight: 700; }
+.phase-plugins { font-size: 0.85rem; color: var(--muted); }
+
+.footer-note { color: var(--muted); font-size: 0.8rem; border-top: 1px solid var(--border); margin-top: 3rem; padding-top: 1.5rem; }
+ul, ol { padding-left: 1.5rem; }
